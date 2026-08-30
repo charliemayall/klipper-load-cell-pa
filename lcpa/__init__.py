@@ -1,9 +1,9 @@
 # lcpa - load-cell pressure-advance calibration for Klipper
 #
-# Copyright (C) 2026  lcpa contributors
 #
 # This file may be distributed under the terms of the GNU AGPLv3 (or later).
 from __future__ import annotations
+from pathlib import Path
 
 import logging
 import math
@@ -17,12 +17,14 @@ from . import decay as decay_mod
 from . import profiles as profiles_mod
 from . import sweep as sweep_mod
 from .types import (
+    ActivityState,
     ActivityStatus,
     CaptureMeta,
     CaptureSummary,
     Kind,
     LastResult,
     ProfileEntry,
+    to_dict,
 )
 
 if TYPE_CHECKING:
@@ -33,6 +35,7 @@ if TYPE_CHECKING:
 
 __version__ = "0.1.0"
 SCHEMA_VERSION = 1
+CONFIG_DIR = Path.home() / "printer_data" / "config" / "lcpa"
 
 _DEFAULT_FILAMENT_AREA = math.pi * (1.75 / 2) ** 2
 
@@ -45,26 +48,31 @@ class LCPA:
         self.reactor: Reactor = self.printer.get_reactor()
         self.gcode: GCodeDispatch = self.printer.lookup_object("gcode")
         self.name = config.get_name()
-        self.profile_path = os.path.expanduser(config.get(
-            "profile_path", "~/printer_data/lcpa/profiles.json"))
-        self.capture_dir = os.path.expanduser(config.get(
-            "capture_dir", "~/printer_data/lcpa/captures"))
+        # NB: defaults must be JSON types (str, not Path). Kalico copies them
+        # into configfile.settings; json.dumps(default=return-same-object)
+        # then reports Path as "Circular reference detected" and shuts down.
+        self.profile_path = os.path.expanduser(
+            config.get("profile_path", str(CONFIG_DIR / "profiles.json"))
+        )
+        self.capture_dir = os.path.expanduser(
+            config.get("capture_dir", str(CONFIG_DIR / "captures"))
+        )
         self.save_captures = config.getboolean("save_captures", True)
         self.hotend_default = config.get("hotend", None)
 
         self._load_cell: Any | None = None
         self._profiles: dict[str, ProfileEntry] = profiles_mod.load_profiles(
-            self.profile_path)
-        self._last: LastResult = {}
-        self._activity: ActivityStatus = {"state": "idle"}
+            self.profile_path
+        )
+        self._last = LastResult()
+        self._activity = ActivityStatus(state=ActivityState.IDLE)
         self._captures_index: list[CaptureSummary] = []
         self._status_cached: dict[str, Any] = {}
         self._status_dirty = True
 
         self.printer.register_event_handler("klippy:ready", self._handle_ready)
         self.printer.register_event_handler("load_cell:tare", self._on_lc_event)
-        self.printer.register_event_handler(
-            "load_cell:calibrate", self._on_lc_event)
+        self.printer.register_event_handler("load_cell:calibrate", self._on_lc_event)
 
         capture_mod.register_commands(self)
         decay_mod.register_commands(self)
@@ -74,10 +82,12 @@ class LCPA:
     # -- command thin wrappers (gcode binds methods on self) -----------------
     cmd_LCPA_SWEEP_help = (
         "Calibrate pressure advance by sweeping K with an in-air asymmetric "
-        "slow/fast extrusion square wave (recommended).")
+        "slow/fast extrusion square wave (recommended). SEARCH=knee bisects "
+        "the undershoot onset instead of walking the full K grid."
+    )
     cmd_LCPA_DECAY_help = (
-        "Calibrate pressure advance from post-stop melt-force decay "
-        "(experimental).")
+        "Calibrate pressure advance from post-stop melt-force decay " "(experimental)."
+    )
     cmd_LCPA_SET_help = "Store a pressure-advance profile"
     cmd_LCPA_APPLY_help = "Apply a stored pressure-advance profile"
     cmd_LCPA_FORGET_help = "Delete a stored profile"
@@ -130,8 +140,8 @@ class LCPA:
             self._handle_ready()
         if self._load_cell is None:
             raise gcmd.error(
-                "lcpa: no load cell found; requires [load_cell] or "
-                "[load_cell_probe]")
+                "lcpa: no load cell found; requires [load_cell] or " "[load_cell_probe]"
+            )
         return self._load_cell
 
     @staticmethod
@@ -150,50 +160,53 @@ class LCPA:
         if not status.get("can_extrude", False):
             raise gcmd.error(
                 "lcpa: extruder too cold to extrude (%.1fC)"
-                % (status.get("temperature", 0.0),))
+                % (status.get("temperature", 0.0),)
+            )
 
     def get_pa(self) -> float:
         extruder = self.printer.lookup_object("toolhead").get_extruder()
-        return float(extruder.get_status(self.reactor.monotonic()).get(
-            "pressure_advance", 0.0))
+        return float(
+            extruder.get_status(self.reactor.monotonic()).get("pressure_advance", 0.0)
+        )
 
     def set_pa(self, value: float) -> None:
-        self.gcode.run_script_from_command(
-            "SET_PRESSURE_ADVANCE ADVANCE=%.6f" % value)
+        self.gcode.run_script_from_command("SET_PRESSURE_ADVANCE ADVANCE=%.6f" % value)
 
     def save_gcode_state(self, name: str = "lcpa") -> None:
         self.gcode.run_script_from_command("SAVE_GCODE_STATE NAME=%s" % name)
 
     def restore_gcode_state(self, name: str = "lcpa", move: bool = False) -> None:
         self.gcode.run_script_from_command(
-            "RESTORE_GCODE_STATE NAME=%s%s"
-            % (name, " MOVE=1" if move else ""))
+            "RESTORE_GCODE_STATE NAME=%s%s" % (name, " MOVE=1" if move else "")
+        )
 
     def set_busy(self, method: str, expected_s: float) -> None:
-        self._activity = {
-            "state": "running",
-            "method": method,
-            "started": float(self.reactor.monotonic()),
-            "expected_s": float(expected_s),
-        }
+        self._activity = ActivityStatus(
+            state=ActivityState.RUNNING,
+            method=method,
+            started=float(self.reactor.monotonic()),
+            expected_s=float(expected_s),
+        )
 
     def clear_busy(self) -> None:
-        self._activity = {"state": "idle"}
+        self._activity = ActivityStatus(state=ActivityState.IDLE)
 
     @staticmethod
     def pa_command(value: float) -> str:
         return "SET_PRESSURE_ADVANCE ADVANCE=%.4f" % value
 
     def report_applied_pa(
-        self, lines: list[str], value: float, apply: bool,
+        self,
+        lines: list[str],
+        value: float,
+        apply: bool,
     ) -> None:
         if apply:
             self.set_pa(value)
-            lines.append(
-                "  applied live: pressure advance = %.4f" % value)
+            lines.append("  applied live: pressure advance = %.4f" % value)
         lines.append(
-            "  to make it permanent, paste into your slicer's "
-            "filament start g-code:")
+            "  to make it permanent, paste into your slicer's " "filament start g-code:"
+        )
         lines.append("      %s" % self.pa_command(value))
 
     # -- filament / meta -----------------------------------------------------
@@ -201,7 +214,9 @@ class LCPA:
         try:
             area = getattr(
                 self.printer.lookup_object("toolhead").get_extruder(),
-                "filament_area", None)
+                "filament_area",
+                None,
+            )
             if area:
                 return float(area)
         except Exception:
@@ -226,33 +241,35 @@ class LCPA:
 
     def _hotend_status(self) -> tuple[float | None, float | None]:
         try:
-            est = self.printer.lookup_object("toolhead").get_extruder().get_status(
-                self.reactor.monotonic())
+            est = (
+                self.printer.lookup_object("toolhead")
+                .get_extruder()
+                .get_status(self.reactor.monotonic())
+            )
             return est.get("target"), est.get("temperature")
         except Exception:
             return None, None
 
     def base_meta(self, lc: Any, kind: Kind) -> CaptureMeta:
         target, temp = self._hotend_status()
-        return {
-            "schema_version": SCHEMA_VERSION,
-            "lcpa_version": __version__,
-            "klipper_version": self._software_version(),
-            "kind": kind,
-            "sensor": self._sensor_type(lc),
-            "sps": float(lc.sensor.get_samples_per_second()),
-            "hotend_target": target,
-            "hotend_temp": temp,
-            "filament_area": self.filament_area(),
-            "material": None,
-            "brand": None,
-            "hotend": self.hotend_default,
-            "notes": None,
-        }
+        return CaptureMeta(
+            schema_version=SCHEMA_VERSION,
+            lcpa_version=__version__,
+            klipper_version=self._software_version(),
+            kind=kind,
+            sensor=self._sensor_type(lc),
+            sps=float(lc.sensor.get_samples_per_second()),
+            hotend_target=target,
+            hotend_temp=temp,
+            filament_area=self.filament_area(),
+            hotend=self.hotend_default,
+        )
 
     # -- off-reactor ---------------------------------------------------------
     def run_off_reactor(
-        self, fn: Callable[..., _T], *args: Any,
+        self,
+        fn: Callable[..., _T],
+        *args: Any,
     ) -> _T:
         # Heavy compute/IO must not block the reactor (heater PWM / "Timer too close").
         comp = self.reactor.completion()
@@ -264,21 +281,21 @@ class LCPA:
                 res = (e, None)
             self.reactor.async_complete(comp, res)
 
-        threading.Thread(
-            target=worker, name="lcpa-offload", daemon=True).start()
+        threading.Thread(target=worker, name="lcpa-offload", daemon=True).start()
         err, out = comp.wait()
         if err is not None:
             raise err
         return out  # type: ignore[return-value]
 
     def register_capture(
-        self, saved: tuple[str, CaptureSummary] | None,
+        self,
+        saved: tuple[str, CaptureSummary] | None,
     ) -> str | None:
         if not saved:
             return None
         path, summary = saved
         self._captures_index.insert(0, summary)
-        del self._captures_index[capture_mod.CAPTURES_INDEX_MAX:]
+        del self._captures_index[capture_mod.CAPTURES_INDEX_MAX :]
         self._invalidate_status()
         return path
 
@@ -288,9 +305,9 @@ class LCPA:
     def get_status(self, eventtime: float) -> dict[str, Any]:
         if self._status_dirty:
             self._status_cached = {
-                "profiles": self._profiles,
-                "captures": self._captures_index,
-                "last": self._last,
+                "profiles": {k: to_dict(v) for k, v in self._profiles.items()},
+                "captures": [to_dict(c) for c in self._captures_index],
+                "last": to_dict(self._last, omit_none=True),
             }
             self._status_dirty = False
         return dict(
@@ -299,7 +316,7 @@ class LCPA:
             has_load_cell=self._load_cell is not None,
             load_cell_name=getattr(self._load_cell, "name", None),
             filament_area=self.filament_area(),
-            activity=dict(self._activity, now=float(eventtime)),
+            activity={**to_dict(self._activity), "now": float(eventtime)},
         )
 
 

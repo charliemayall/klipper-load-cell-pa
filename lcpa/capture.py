@@ -15,7 +15,15 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from numpy.typing import NDArray
 
-from .types import CaptureMeta, CaptureSummary, DecayStats, SweepStats
+from .types import (
+    CaptureMeta,
+    CaptureSummary,
+    DecayStats,
+    Kind,
+    SweepStats,
+    capture_meta_from_dict,
+    to_dict,
+)
 
 if TYPE_CHECKING:
     from klippy.gcode import GCodeCommand
@@ -36,11 +44,11 @@ def capture_time(path: str) -> float:
 def capture_summary(
     path: str, meta: CaptureMeta, stats: dict[str, Any],
 ) -> CaptureSummary:
-    kind = meta.get("kind")
+    kind = meta.kind
     result: float | None
-    if kind == "decay":
+    if kind == Kind.DECAY:
         raw = stats.get("tau")
-    elif kind == "sweep":
+    elif kind == Kind.SWEEP:
         raw = stats.get("k_opt")
     else:
         raw = None
@@ -48,20 +56,20 @@ def capture_summary(
         result = float(raw)
     else:
         result = None
-    vfr = meta.get("vfr")
-    return {
-        "file": os.path.basename(path),
-        "kind": kind,
-        "time": capture_time(path),
-        "material": meta.get("material"),
-        "brand": meta.get("brand"),
-        "hotend": meta.get("hotend"),
-        "notes": meta.get("notes"),
-        "hotend_target": meta.get("hotend_target"),
-        "vfr": float(vfr) if vfr is not None else None,
-        "result": result,
-        "confidence": stats.get("conf"),
-    }
+    vfr = meta.vfr
+    return CaptureSummary(
+        file=os.path.basename(path),
+        kind=kind,
+        time=capture_time(path),
+        material=meta.material,
+        brand=meta.brand,
+        hotend=meta.hotend,
+        notes=meta.notes,
+        hotend_target=meta.hotend_target,
+        vfr=float(vfr) if vfr is not None else None,
+        result=result,
+        confidence=stats.get("conf"),
+    )
 
 
 def write_capture(
@@ -76,10 +84,10 @@ def write_capture(
             capture_dir, "capture_%s.npz" % time.strftime("%Y%m%d-%H%M%S"))
         tmp = path + ".tmp"
         with open(tmp, "wb") as fh:
-            np.savez(fh, samples=arr, meta=json.dumps(meta),
-                     stats=json.dumps(stats))
+            np.savez(fh, samples=arr, meta=json.dumps(to_dict(meta)),
+                     stats=json.dumps(to_dict(stats)))
         os.replace(tmp, path)
-        return path, capture_summary(path, meta, dict(stats))
+        return path, capture_summary(path, meta, to_dict(stats))
     except Exception:
         logging.exception("lcpa: failed to save capture")
         return None
@@ -106,7 +114,7 @@ def refresh_index(capture_dir: str) -> list[CaptureSummary]:
     for path in files:
         try:
             data = np.load(path, allow_pickle=False)
-            meta: CaptureMeta = json.loads(str(data["meta"]))
+            meta = capture_meta_from_dict(json.loads(str(data["meta"])))
             stats = (json.loads(str(data["stats"]))
                      if "stats" in data.files else {})
             index.append(capture_summary(path, meta, stats))
@@ -128,6 +136,6 @@ def cmd_delete(pa: LCPA, gcmd: GCodeCommand) -> None:
         raise gcmd.error(str(e)) from e
     os.remove(path)
     base = os.path.basename(path)
-    pa._captures_index = [e for e in pa._captures_index if e.get("file") != base]
+    pa._captures_index = [e for e in pa._captures_index if e.file != base]
     pa._invalidate_status()
     gcmd.respond_info("lcpa: deleted %s" % base, True)

@@ -11,6 +11,7 @@ import numpy as np
 
 from lcpa.decay import fit_tau, fold_decay
 from lcpa.sweep_bd import analyse_sweep
+from lcpa.sweep_search import UndershootKnee
 
 
 def _check_decay_fit() -> None:
@@ -104,11 +105,36 @@ def _check_sweep_synthetic_valley() -> None:
     assert abs(res.k_opt - 0.04) < 0.015, "k_opt=%.4f want ~0.04" % res.k_opt
 
 
+def _check_knee_search() -> None:
+    ks = [round(i * 0.01, 6) for i in range(9)]
+    # Undershoot from capture_20260829-144412 (K=0..0.08).
+    us = [504.0, 450.0, 3315.0, 11620.0, 7332.0, 16417.0, 18747.0, 22245.0, 28170.0]
+    s = UndershootKnee(ks)
+    n = 0
+    while True:
+        k = s.next_k()
+        if k is None:
+            break
+        s.observe(k, us[ks.index(k)])
+        n += 1
+        assert n <= len(ks)
+    assert s.k_opt() == 0.02, "knee=%s want 0.02" % s.k_opt()
+    assert n < len(ks), "knee used the full grid (%d)" % n
+
+    flat = UndershootKnee(ks)
+    for k in (ks[0], ks[-1]):
+        assert flat.next_k() == k
+        flat.observe(k, 500.0)
+    assert flat.next_k() is None
+    assert flat.k_opt() is None
+
+
 def main() -> int:
     _check_decay_fit()
     _check_fold()
     _check_sweep_empty()
     _check_sweep_synthetic_valley()
+    _check_knee_search()
     print("lcpa selfcheck: ok")
     return 0
 

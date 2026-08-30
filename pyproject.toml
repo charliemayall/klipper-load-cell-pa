@@ -24,3 +24,15 @@ packages = ["lcpa"]
 
 [tool.ty.src]
 include = ["lcpa"]
+
+[tool.pyright]
+venvPath = "."
+venv = ".venv"
+pythonVersion = "3.10"
+reportMissingModuleSource = false
+
+[tool.basedpyright]
+venvPath = "."
+venv = ".venv"
+pythonVersion = "3.10"
+reportMissingModuleSource = false

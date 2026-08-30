@@ -10,7 +10,7 @@ import os
 import time
 from typing import TYPE_CHECKING
 
-from .types import ProfileEntry
+from .types import ProfileEntry, profile_entry_from_dict, to_dict
 
 if TYPE_CHECKING:
     from klippy.gcode import GCodeCommand
@@ -29,7 +29,7 @@ def load_profiles(path: str) -> dict[str, ProfileEntry]:
     try:
         with open(path) as f:
             raw = json.load(f)
-        return {str(k): v for k, v in raw.items()}
+        return {str(k): profile_entry_from_dict(v) for k, v in raw.items()}
     except (OSError, ValueError):
         return {}
 
@@ -40,7 +40,8 @@ def save_profiles(path: str, profiles: dict[str, ProfileEntry]) -> None:
         os.makedirs(d, exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
-        json.dump(profiles, f, indent=2, sort_keys=True)
+        json.dump({k: to_dict(v) for k, v in profiles.items()},
+                  f, indent=2, sort_keys=True)
     os.replace(tmp, path)
 
 
@@ -60,14 +61,14 @@ def cmd_set(pa: LCPA, gcmd: GCodeCommand) -> None:
     temp = gcmd.get_float("TEMP")
     pa_val = gcmd.get_float("PA", minval=0.0)
     key = profile_key(material, temp, brand)
-    entry: ProfileEntry = {
-        "pa": pa_val,
-        "material": material.upper(),
-        "brand": brand.strip() if brand else None,
-        "temp": int(round(temp)),
-        "updated": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "source": "manual",
-    }
+    entry = ProfileEntry(
+        pa=pa_val,
+        material=material.upper(),
+        brand=brand.strip() if brand else None,
+        temp=int(round(temp)),
+        updated=time.strftime("%Y-%m-%d %H:%M:%S"),
+        source="manual",
+    )
     pa._profiles[key] = entry
     save_profiles(pa.profile_path, pa._profiles)
     pa._invalidate_status()
@@ -94,7 +95,7 @@ def cmd_apply(pa: LCPA, gcmd: GCodeCommand) -> None:
         raise gcmd.error(
             "lcpa: no profile for %s (have: %s)"
             % (key, ", ".join(sorted(pa._profiles)) or "none"))
-    pa_val = prof["pa"]
+    pa_val = prof.pa
     pa.gcode.run_script_from_command(
         "SET_PRESSURE_ADVANCE ADVANCE=%.4f" % pa_val)
     gcmd.respond_info("lcpa: applied %s -> PA %.4f" % (key, pa_val), True)
@@ -118,5 +119,5 @@ def cmd_list(pa: LCPA, gcmd: GCodeCommand) -> None:
     for key in sorted(pa._profiles):
         p = pa._profiles[key]
         lines.append("  %-14s PA %.4f  (%s, %s)"
-                     % (key, p["pa"], p.get("source", "?"), p.get("updated", "?")))
+                     % (key, p.pa, p.source or "?", p.updated or "?"))
     gcmd.respond_info("\n".join(lines), True)

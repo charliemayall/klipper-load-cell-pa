@@ -9,11 +9,11 @@ resolution-markers = [
 
 [[package]]
 name = "klippy-stubs"
-version = "0.1.1"
+version = "0.2.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/d6/14/b35baa432026bff657a3241898f4c5289d2028f9833ccac77935211609d6/klippy_stubs-0.1.1.tar.gz", hash = "sha256:396f81abb1055515f9e70c0eea8865958b86b29f2662d9ac59c850b3ec2eb255", size = 103904, upload-time = "2026-07-10T01:03:18.374Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/65/a9/0bce1cd68bbf50a44dd5593adf27b554e7f9d2c7a8e753093e52b6fc4e26/klippy_stubs-0.2.0.tar.gz", hash = "sha256:2566b60d3f8822c8e3599d2621f3bfcdd4ce851a15c9e398dddff2b79a0bb05a", size = 112051, upload-time = "2026-07-12T01:27:59.46Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/13/e0/835982d123fcd9c45dcc355ca7b0cb04f4acc47a843e675fd5a2f5faed4a/klippy_stubs-0.1.1-py3-none-any.whl", hash = "sha256:11922b4647c6fa69b550b0768529bb32eb3c4d98bf8d90949f8dc15cc70d8a4f", size = 113700, upload-time = "2026-07-10T01:03:17.242Z" },
+    { url = "https://files.pythonhosted.org/packages/bb/a8/a3f697f5d4ea83fcfa19615f6d5fe25330652485f3734ff993e76302ab65/klippy_stubs-0.2.0-py3-none-any.whl", hash = "sha256:bf5d059a32779276f274fd7cc8521cd6d5d72f7da16153b54cbac4cf013fc504", size = 112597, upload-time = "2026-07-12T01:27:58.474Z" },
 ]
 
 [[package]]

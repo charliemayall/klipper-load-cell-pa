@@ -14,5 +14,5 @@ Released under the **GNU Affero General Public License v3.0 (or later)** — see
   (Stefan Hermann), AGPL-3.0 — origin of the Sweep bd step-response estimator
   (numpy-only port, estimator path only).
 
-- Ideas and hard-won reactor-safety lessons from **autopa** (AGPL-3.0), a prior
+- **autopa** (AGPL-3.0), a
   load-cell PA calibrator for Klipper.

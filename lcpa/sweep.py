@@ -6,8 +6,15 @@
 #
 # This file may be distributed under the terms of the GNU AGPLv3 (or later).
 #
-# Klipper only applies PA when a move has X/Y motion, so each leg couples a tiny
-# axis wobble. Exact transition times come from print-time lookahead callbacks.
+# Captures the in-air square wave; sweep_bd.py scores it and returns k_opt.
+#
+# Motion: for each K on [KSTART, KEND], set PA then extrude slow/fast/slow
+# for CYCLES cycles. Force should track those steps; the K with the cleanest
+# tracking is the answer.
+#
+# Klipper only applies PA on moves that also have X/Y, so each leg couples a
+# tiny axis wobble (not real travel). Exact rise/fall times come from
+# print-time lookahead callbacks, not from detecting edges in the force.
 from __future__ import annotations
 
 import gc
@@ -18,7 +25,15 @@ import numpy as np
 from numpy.typing import NDArray
 
 from . import sweep_bd
-from .types import CaptureMeta, SweepLast, SweepPerKRow, SweepStats
+from .sweep_search import UndershootKnee
+from .types import (
+    CaptureMeta,
+    Kind,
+    LastResult,
+    SweepLast,
+    SweepPerKRow,
+    SweepStats,
+)
 
 if TYPE_CHECKING:
     from klippy.gcode import GCodeCommand
@@ -28,69 +43,108 @@ if TYPE_CHECKING:
 
 def register_commands(pa: LCPA) -> None:
     pa.gcode.register_command(
-        "LCPA_SWEEP", pa.cmd_LCPA_SWEEP, desc=pa.cmd_LCPA_SWEEP_help)
+        "LCPA_SWEEP", pa.cmd_LCPA_SWEEP, desc=pa.cmd_LCPA_SWEEP_help
+    )
 
 
 def per_k_rows(res: sweep_bd.SweepAnalysis) -> list[SweepPerKRow]:
     def _f(v: float) -> float | None:
         return float(v) if v == v else None
 
-    return [{
-        "k": float(bd.k),
-        "segs_inc": int(bd.n_segments_included),
-        "segs_tot": int(bd.n_segments_total),
-        "overshoot": _f(bd.medians.get("overshoot", float("nan"))),
-        "undershoot": _f(bd.medians.get("undershoot", float("nan"))),
-    } for bd in res.bd_per_k]
+    return [
+        SweepPerKRow(
+            k=float(bd.k),
+            segs_inc=int(bd.n_segments_included),
+            segs_tot=int(bd.n_segments_total),
+            overshoot=_f(bd.medians.get("overshoot", float("nan"))),
+            undershoot=_f(bd.medians.get("undershoot", float("nan"))),
+        )
+        for bd in res.bd_per_k
+    ]
 
 
 def analyse(
-    arr: NDArray[np.floating], meta: CaptureMeta,
+    arr: NDArray[np.floating],
+    meta: CaptureMeta,
 ) -> sweep_bd.SweepAnalysis:
-    t_rel = arr[:, 0] - float(meta["t0"])
+    # samples: [print_time, ..., ch2, ch3, ...]. Melt back-pressure is the
+    # differential; the sign matches the rest of lcpa (positive = more force).
+    # t_rel / windows / transitions are all relative to capture t0.
+    t_rel = arr[:, 0] - float(meta.t0)
     force = -(arr[:, 2] - arr[:, 3])
     return sweep_bd.analyse_sweep(
-        t_rel, force, list(meta["ks"]), list(meta["windows"]),
-        list(meta["transitions"]),
-        slow_half_s=float(meta["tslow"]), fast_half_s=float(meta["tfast"]))
+        t_rel,
+        force,
+        list(meta.ks),
+        list(meta.windows),
+        list(meta.transitions),
+        slow_half_s=float(meta.tslow),
+        fast_half_s=float(meta.tfast),
+    )
 
 
 def compute(
-    pa: LCPA, arr: NDArray[np.floating], meta: CaptureMeta,
+    pa: LCPA,
+    arr: NDArray[np.floating],
+    meta: CaptureMeta,
+    k_opt_override: float | None = None,
+    search_note: str | None = None,
 ) -> tuple[sweep_bd.SweepAnalysis, tuple[str, Any] | None]:
     res = analyse(arr, meta)
+    if k_opt_override is not None:
+        res.k_opt = float(k_opt_override)
+    if search_note:
+        res.notes.append(search_note)
     saved = None
     if pa.save_captures:
-        stats: SweepStats = {
-            "kind": "sweep",
-            "k_opt": res.k_opt,
-            "sample_rate_hz": res.sample_rate_hz,
-        }
+        stats = SweepStats(
+            kind=Kind.SWEEP,
+            k_opt=res.k_opt,
+            sample_rate_hz=res.sample_rate_hz,
+        )
         from . import capture as cap
+
         saved = cap.write_capture(pa.capture_dir, arr, meta, stats)
     return res, saved
 
 
 def report(
-    pa: LCPA, gcmd: GCodeCommand, arr: NDArray[np.floating], meta: CaptureMeta,
+    pa: LCPA,
+    gcmd: GCodeCommand,
+    arr: NDArray[np.floating],
+    meta: CaptureMeta,
+    k_opt_override: float | None = None,
+    search_note: str | None = None,
 ) -> None:
     if not len(arr):
-        raise gcmd.error(
-            "lcpa sweep: no samples captured (errors=%s)" % (meta["errs"],))
-    res, saved = pa.run_off_reactor(compute, pa, arr, meta)
+        raise gcmd.error("lcpa sweep: no samples captured (errors=%s)" % (meta.errs,))
+    res, saved = pa.run_off_reactor(
+        compute, pa, arr, meta, k_opt_override, search_note
+    )
 
-    wob = float(meta.get("wobble") or 0.0)
-    wob_desc = ("%s-wobble %.3fmm" % (meta.get("wobble_axis", "?"), wob)
-                if wob > 0.0 else "PURE-E (no PA!)")
+    wob = float(meta.wobble or 0.0)
+    wob_desc = (
+        "%s-wobble %.3fmm" % (meta.wobble_axis or "?", wob)
+        if wob > 0.0
+        else "PURE-E (no PA!)"
+    )
     lines = [
         "lcpa sweep: VFR_LOW=%.1f VFR=%.1f mm³/s, %dx(%.2f/%.2fs), %d K, %s, "
         "%.0f SPS, errors=%s"
-        % (meta["vfr_low"], meta["vfr"], meta["cycles"], meta["tslow"],
-           meta["tfast"], len(meta["ks"]), wob_desc, meta["sps"], meta["errs"]),
+        % (
+            meta.vfr_low,
+            meta.vfr,
+            meta.cycles,
+            meta.tslow,
+            meta.tfast,
+            len(meta.ks),
+            wob_desc,
+            meta.sps,
+            meta.errs,
+        ),
     ]
     if wob <= 0.0:
-        lines.append(
-            "  WARNING: WOBBLE=0 -> extrude-only moves; Klipper applies NO PA")
+        lines.append("  WARNING: WOBBLE=0 -> extrude-only moves; Klipper applies NO PA")
     lines.append("  K        segs    overshoot   undershoot")
 
     def _num(v: float) -> str:
@@ -100,46 +154,82 @@ def report(
         nseg = "%d/%d" % (bd.n_segments_included, bd.n_segments_total)
         lines.append(
             "  %-7.4f  %-6s %s  %s"
-            % (bd.k, nseg,
-               _num(bd.medians.get("overshoot", float("nan"))),
-               _num(bd.medians.get("undershoot", float("nan")))))
+            % (
+                bd.k,
+                nseg,
+                _num(bd.medians.get("overshoot", float("nan"))),
+                _num(bd.medians.get("undershoot", float("nan"))),
+            )
+        )
     k_opt = res.k_opt
     if k_opt is not None:
         lines.append(
-            "  Sweep K_opt = %.4f  =>  pressure advance = %.4f"
-            % (k_opt, k_opt))
-        ks = meta["ks"]
-        edge = float(meta["kstep"]) * 0.5
-        if k_opt <= ks[0] + edge:
-            lines.append(
-                "  WARNING: K_opt at LOW edge [%.3f, %.3f]; lower KSTART"
-                % (ks[0], ks[-1]))
-        elif k_opt >= ks[-1] - edge:
-            lines.append(
-                "  WARNING: K_opt at HIGH edge [%.3f, %.3f]; raise KEND"
-                % (ks[0], ks[-1]))
+            "  Sweep K_opt = %.4f  =>  pressure advance = %.4f" % (k_opt, k_opt)
+        )
+        ks = meta.ks or []
+        if ks:
+            k_lo, k_hi = min(ks), max(ks)
+            edge = float(meta.kstep or 0.0) * 0.5
+            if k_opt <= k_lo + edge:
+                lines.append(
+                    "  WARNING: K_opt at LOW edge [%.3f, %.3f]; lower KSTART"
+                    % (k_lo, k_hi)
+                )
+            elif k_opt >= k_hi - edge:
+                lines.append(
+                    "  WARNING: K_opt at HIGH edge [%.3f, %.3f]; raise KEND"
+                    % (k_lo, k_hi)
+                )
     else:
-        lines.append(
-            "  Sweep K_opt: none -- no K passed the segment-quality gate")
+        lines.append("  Sweep K_opt: none -- no K passed the segment-quality gate")
     for n in res.notes:
         lines.append("  note: %s" % n)
     if k_opt is not None and k_opt >= 0.0 and wob > 0.0:
-        pa.report_applied_pa(lines, k_opt, bool(meta.get("apply", True)))
-    elif bool(meta.get("apply", True)) and k_opt is not None:
-        lines.append(
-            "  not applied: K_opt=%.4f is not a usable PA" % k_opt)
+        pa.report_applied_pa(
+            lines, k_opt, bool(meta.apply if meta.apply is not None else True)
+        )
+    elif bool(meta.apply if meta.apply is not None else True) and k_opt is not None:
+        lines.append("  not applied: K_opt=%.4f is not a usable PA" % k_opt)
 
     path = pa.register_capture(saved)
     if path:
         lines.append("capture saved: %s" % path)
-    last: SweepLast = {
-        "k_opt": res.k_opt,
-        "sample_rate_hz": res.sample_rate_hz,
-        "per_k": per_k_rows(res),
-    }
-    pa._last = {"sweep": last}
+    last = SweepLast(
+        k_opt=res.k_opt,
+        sample_rate_hz=res.sample_rate_hz,
+        per_k=per_k_rows(res),
+    )
+    pa._last = LastResult(sweep=last)
     pa._invalidate_status()
     gcmd.respond_info("\n".join(lines), True)
+
+
+def _undershoot_chunk(
+    arr: NDArray[np.floating],
+    t0: float,
+    kv: float,
+    t_k0: float,
+    t_k1: float,
+    rising: list[float],
+    falling: list[float],
+    tslow: float,
+    tfast: float,
+) -> float:
+    if arr is None or len(arr) < 20:
+        return 0.0
+    res = sweep_bd.analyse_sweep(
+        arr[:, 0] - t0,
+        -(arr[:, 2] - arr[:, 3]),
+        [kv],
+        [(t_k0 - t0, t_k1 - t0)],
+        [([r - t0 for r in rising], [f - t0 for f in falling])],
+        slow_half_s=tslow,
+        fast_half_s=tfast,
+    )
+    if not res.bd_per_k:
+        return 0.0
+    u = res.bd_per_k[0].medians.get("undershoot", float("nan"))
+    return float(u) if u == u else 0.0
 
 
 def cmd_sweep(pa: LCPA, gcmd: GCodeCommand) -> None:
@@ -159,6 +249,9 @@ def cmd_sweep(pa: LCPA, gcmd: GCodeCommand) -> None:
     kstart = gcmd.get_float("KSTART", 0.01, minval=0.0)
     kend = gcmd.get_float("KEND", 0.08, minval=0.0)
     kstep = gcmd.get_float("KSTEP", 0.01, above=0.0)
+    search_mode = gcmd.get("SEARCH", "grid").strip().lower()
+    if search_mode not in ("grid", "knee"):
+        raise gcmd.error("lcpa sweep: SEARCH must be grid or knee")
     if kend < kstart:
         raise gcmd.error("lcpa sweep: KEND must be >= KSTART")
     warmup = gcmd.get_float("WARMUP", 4.0, minval=1.0, maxval=30.0)
@@ -178,6 +271,8 @@ def cmd_sweep(pa: LCPA, gcmd: GCodeCommand) -> None:
     while k <= kend + 1e-9:
         ks.append(round(k, 6))
         k += kstep
+    if search_mode == "knee" and len(ks) < 2:
+        raise gcmd.error("lcpa sweep: SEARCH=knee needs KSTART < KEND")
     slow_mm = slow * tslow
     fast_mm = fast * tfast
     per_k = slow_mm + cycles * (fast_mm + slow_mm)
@@ -185,27 +280,33 @@ def cmd_sweep(pa: LCPA, gcmd: GCodeCommand) -> None:
     if total_mm > maxmm:
         raise gcmd.error(
             "lcpa sweep would extrude %.0fmm over %d K values "
-            "(> MAXFILAMENT %.0f)" % (total_mm, len(ks), maxmm))
+            "(> MAXFILAMENT %.0f)" % (total_mm, len(ks), maxmm)
+        )
 
     if wobble > 0.0:
         est = toolhead.get_status(pa.reactor.monotonic())
         if wobble_axis.lower() not in est.get("homed_axes", ""):
             raise gcmd.error(
-                "lcpa sweep: %s axis not homed (needed for wobble)"
-                % wobble_axis)
+                "lcpa sweep: %s axis not homed (needed for wobble)" % wobble_axis
+            )
         extruder = toolhead.get_extruder()
         max_leg_e = max(slow * tslow * warmup, slow * tslow, fast * tfast)
         need_ratio = max_leg_e / wobble
         max_ratio = getattr(extruder, "max_extrude_ratio", None)
         fil_area = getattr(extruder, "filament_area", None)
-        if (max_ratio is not None and fil_area is not None
-                and need_ratio > max_ratio):
+        if max_ratio is not None and fil_area is not None and need_ratio > max_ratio:
             raise gcmd.error(
                 "lcpa sweep: wobble %.3fmm with up to %.2fmm E exceeds "
                 "max_extrude_cross_section (ratio %.1f > %.3f). Add "
                 "'max_extrude_cross_section: %.1f' to [extruder]."
-                % (wobble, max_leg_e, need_ratio, max_ratio,
-                   need_ratio * fil_area * 1.05))
+                % (
+                    wobble,
+                    max_leg_e,
+                    need_ratio,
+                    max_ratio,
+                    need_ratio * fil_area * 1.05,
+                )
+            )
 
     orig_pa = pa.get_pa()
     windows: list[tuple[float, float]] = []
@@ -214,34 +315,39 @@ def cmd_sweep(pa: LCPA, gcmd: GCodeCommand) -> None:
     t0 = toolhead.get_last_move_time()
     collector.start_collecting(min_time=t0)
     wobbling = wobble > 0.0
-    old_accel = (toolhead.get_status(pa.reactor.monotonic()).get("max_accel")
-                 if wobbling else None)
+    old_accel = (
+        toolhead.get_status(pa.reactor.monotonic()).get("max_accel")
+        if wobbling
+        else None
+    )
 
     def _leg(e_amt: float, dur: float, target: float) -> None:
+        # One square-wave half: E plus a tiny axis nudge so Klipper PA runs.
         if wobbling:
             f = (wobble / dur) * 60.0
             pa.gcode.run_script_from_command(
-                "G1 %s%.4f E%.4f F%.2f" % (wobble_axis, target, e_amt, f))
+                "G1 %s%.4f E%.4f F%.2f" % (wobble_axis, target, e_amt, f)
+            )
         else:
             pa.gcode.run_script_from_command(
-                "G1 E%.4f F%.0f" % (e_amt, (e_amt / dur) * 60.0))
+                "G1 E%.4f F%.0f" % (e_amt, (e_amt / dur) * 60.0)
+            )
 
     gc.collect()
     pa.set_busy(
         "sweep",
-        0.5 + len(ks) * (tslow + cycles * (tfast + tslow))
-        + (warmup - 1.0) * tslow)
+        0.5 + len(ks) * (tslow + cycles * (tfast + tslow)) + (warmup - 1.0) * tslow,
+    )
+    planner: UndershootKnee | None = None
     try:
         pa.save_gcode_state()
         toolhead.dwell(0.5)
         pa.gcode.run_script_from_command("G90")
         pa.gcode.run_script_from_command("M83")
         if wobbling:
-            pa.gcode.run_script_from_command(
-                "SET_VELOCITY_LIMIT ACCEL=%.0f" % accel)
+            pa.gcode.run_script_from_command("SET_VELOCITY_LIMIT ACCEL=%.0f" % accel)
         if prime > 0:
-            pa.gcode.run_script_from_command(
-                "G1 E%.4f F%.0f" % (prime, fast * 60.0))
+            pa.gcode.run_script_from_command("G1 E%.4f F%.0f" % (prime, fast * 60.0))
         base = toolhead.get_position()[axis_idx] if wobbling else 0.0
         hi_pos = base + wobble
         lo_pos = base
@@ -251,28 +357,65 @@ def cmd_sweep(pa: LCPA, gcmd: GCodeCommand) -> None:
             wob[0] = not wob[0]
             return hi_pos if wob[0] else lo_pos
 
-        for ki, kv in enumerate(ks):
+        n_k = [0]
+
+        def _run_k(kv: float) -> tuple[float, float, list[float], list[float]]:
+            # One K: set PA, slow lead-in, then CYCLES of fast then slow.
+            # Callbacks fire at print-time of the upcoming move; those stamps
+            # are the commanded t_rise / t_fall that sweep_bd scores around.
             pa.set_pa(kv)
             t_k0 = toolhead.get_last_move_time()
             rising: list[float] = []
             falling: list[float] = []
-            lead = tslow * (warmup if ki == 0 else 1.0)
+            lead = tslow * (warmup if n_k[0] == 0 else 1.0)
             _leg(slow * lead, lead, _next_target())
             for _ in range(cycles):
-                toolhead.register_lookahead_callback(
-                    lambda pt, a=rising: a.append(pt))
+                toolhead.register_lookahead_callback(lambda pt, a=rising: a.append(pt))
                 _leg(fast * tfast, tfast, _next_target())
-                toolhead.register_lookahead_callback(
-                    lambda pt, a=falling: a.append(pt))
+                toolhead.register_lookahead_callback(lambda pt, a=falling: a.append(pt))
                 _leg(slow * tslow, tslow, _next_target())
             t_k1 = toolhead.get_last_move_time()
             windows.append((t_k0, t_k1))
             transitions.append((rising, falling))
-        t_end = toolhead.get_last_move_time()
-        samples, errs = collector.collect_until(t_end)
+            n_k[0] += 1
+            return t_k0, t_k1, rising, falling
+
+        if search_mode == "grid":
+            for kv in ks:
+                _run_k(kv)
+            t_end = toolhead.get_last_move_time()
+            samples, errs = collector.collect_until(t_end)
+        else:
+            planner = UndershootKnee(ks)
+            parts: list[NDArray[np.floating]] = []
+            err_acc: list[Any] = []
+            while True:
+                kv = planner.next_k()
+                if kv is None or n_k[0] >= len(ks):
+                    break
+                t_k0, t_k1, rising, falling = _run_k(kv)
+                chunk, chunk_errs = collector.collect_until(t_k1)
+                arr_k = np.asarray(chunk, dtype=float)
+                parts.append(arr_k)
+                if chunk_errs:
+                    err_acc.extend(
+                        chunk_errs if isinstance(chunk_errs, list) else [chunk_errs]
+                    )
+                planner.observe(
+                    kv,
+                    _undershoot_chunk(
+                        arr_k, t0, kv, t_k0, t_k1, rising, falling, tslow, tfast
+                    ),
+                )
+                if planner.next_k() is not None:
+                    collector.start_collecting(min_time=t_k1)
+            samples = (
+                np.concatenate(parts, axis=0) if parts else np.zeros((0, 4))
+            )
+            errs = err_acc
+            ks = list(planner.probes)
         if retract > 0:
-            pa.gcode.run_script_from_command(
-                "G1 E-%.4f F%.0f" % (retract, fast * 60.0))
+            pa.gcode.run_script_from_command("G1 E-%.4f F%.0f" % (retract, fast * 60.0))
     finally:
         pa.clear_busy()
         pa.release_collector(collector)
@@ -283,7 +426,8 @@ def cmd_sweep(pa: LCPA, gcmd: GCodeCommand) -> None:
         if wobbling and old_accel:
             try:
                 pa.gcode.run_script_from_command(
-                    "SET_VELOCITY_LIMIT ACCEL=%.0f" % old_accel)
+                    "SET_VELOCITY_LIMIT ACCEL=%.0f" % old_accel
+                )
             except Exception:
                 logging.exception("lcpa sweep: failed to restore accel")
         try:
@@ -291,16 +435,34 @@ def cmd_sweep(pa: LCPA, gcmd: GCodeCommand) -> None:
         except Exception:
             logging.exception("lcpa sweep: gcode-state restore failed")
 
-    meta = pa.base_meta(lc, "sweep")
-    meta.update({
-        "vfr": vfr, "vfr_low": vfr_low, "tslow": tslow, "tfast": tfast,
-        "cycles": cycles, "orig_pa": orig_pa, "ks": ks, "kstep": kstep,
-        "warmup": warmup, "t0": t0, "errs": errs, "prime": prime,
-        "retract": retract, "wobble": wobble, "wobble_axis": wobble_axis,
-        "accel": accel, "apply": apply,
-        "windows": [(a - t0, b - t0) for a, b in windows],
-        "transitions": [
-            ([r - t0 for r in rs], [f - t0 for f in fs])
-            for rs, fs in transitions],
-    })
-    report(pa, gcmd, np.asarray(samples, dtype=float), meta)
+    meta = pa.base_meta(lc, Kind.SWEEP)
+    meta.vfr = vfr
+    meta.vfr_low = vfr_low
+    meta.tslow = tslow
+    meta.tfast = tfast
+    meta.cycles = cycles
+    meta.orig_pa = orig_pa
+    meta.ks = ks
+    meta.kstep = kstep
+    meta.warmup = warmup
+    meta.t0 = t0
+    meta.errs = errs
+    meta.prime = prime
+    meta.retract = retract
+    meta.wobble = wobble
+    meta.wobble_axis = wobble_axis
+    meta.accel = accel
+    meta.apply = apply
+    # Print-time -> capture-relative so analyse_sweep can slice force by t_rel.
+    meta.windows = [(a - t0, b - t0) for a, b in windows]
+    meta.transitions = [
+        ([r - t0 for r in rs], [f - t0 for f in fs]) for rs, fs in transitions
+    ]
+    report(
+        pa,
+        gcmd,
+        np.asarray(samples, dtype=float),
+        meta,
+        k_opt_override=planner.k_opt() if planner is not None else None,
+        search_note=planner.note() if planner is not None else None,
+    )

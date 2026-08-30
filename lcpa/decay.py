@@ -15,7 +15,14 @@ from typing import TYPE_CHECKING, Any, TypedDict
 import numpy as np
 from numpy.typing import NDArray
 
-from .types import CaptureMeta, Confidence, DecayLast, DecayStats
+from .types import (
+    CaptureMeta,
+    Confidence,
+    DecayLast,
+    DecayStats,
+    Kind,
+    LastResult,
+)
 
 if TYPE_CHECKING:
     from klippy.gcode import GCodeCommand
@@ -157,8 +164,8 @@ def fold_decay(
 
 
 def estimate_decay(arr: NDArray[np.floating], meta: CaptureMeta) -> DecayFit | None:
-    stops = meta.get("stops") or []
-    off = float(meta.get("off") or 0.5)
+    stops = meta.stops or []
+    off = float(meta.off or 0.5)
     if len(arr) < 20 or len(stops) < 4:
         return None
     t = arr[:, 0]
@@ -179,7 +186,7 @@ def estimate_decay(arr: NDArray[np.floating], meta: CaptureMeta) -> DecayFit | N
     if len(good) < 4:
         return None
     te, fe = fold_decay(good, t, force, off)
-    window = float(meta.get("window") or DEFAULT_WINDOW)
+    window = float(meta.window or DEFAULT_WINDOW)
     r = fit_tau(te, fe, window)
     if r is None:
         return None
@@ -201,11 +208,11 @@ def estimate_decay(arr: NDArray[np.floating], meta: CaptureMeta) -> DecayFit | N
     spread = float(np.std(taus)) if len(taus) >= 2 else float("nan")
     conf: Confidence
     if snr >= 10 and spread < 0.006 and slack < 0.12:
-        conf = "HIGH"
+        conf = Confidence.HIGH
     elif snr >= 5 and (np.isnan(spread) or spread < 0.012) and slack < 0.20:
-        conf = "MED"
+        conf = Confidence.MED
     else:
-        conf = "LOW"
+        conf = Confidence.LOW
     return {
         "tau": float(tau), "snr": float(snr), "spread": spread,
         "slack": float(slack), "n_used": len(good), "conf": conf,
@@ -254,15 +261,22 @@ def capture_decay(
         except Exception:
             logging.exception("lcpa decay: gcode-state restore failed")
     stops.sort()
-    meta = pa.base_meta(lc, "decay")
-    meta.update({
-        "vfr": p["vfr"],
-        "excitation_s": p["pulse"] / p["flow"],
-        "pulse": p["pulse"], "off": p["off"], "pulses": p["pulses"],
-        "pa": p["pa"], "prime": p["prime"], "warmup": p["warmup"],
-        "window": p["window"], "retract": p["retract"], "stops": stops,
-        "apply": p["apply"], "snrmin": p["snrmin"], "t0": t0, "errs": errs,
-    })
+    meta = pa.base_meta(lc, Kind.DECAY)
+    meta.vfr = p["vfr"]
+    meta.excitation_s = p["pulse"] / p["flow"]
+    meta.pulse = p["pulse"]
+    meta.off = p["off"]
+    meta.pulses = p["pulses"]
+    meta.pa = p["pa"]
+    meta.prime = p["prime"]
+    meta.warmup = p["warmup"]
+    meta.window = p["window"]
+    meta.retract = p["retract"]
+    meta.stops = stops
+    meta.apply = p["apply"]
+    meta.snrmin = p["snrmin"]
+    meta.t0 = t0
+    meta.errs = errs
     return np.asarray(samples, dtype=float), meta
 
 
@@ -274,12 +288,12 @@ def compute(
         return None, None
     saved = None
     if pa.save_captures:
-        stats: DecayStats = {
-            "kind": "decay", "tau": res["tau"], "snr": res["snr"],
-            "spread": res["spread"], "slack": res["slack"],
-            "n_used": res["n_used"], "conf": res["conf"],
-            "window_used": res["window_used"],
-        }
+        stats = DecayStats(
+            kind=Kind.DECAY, tau=res["tau"], snr=res["snr"],
+            spread=res["spread"], slack=res["slack"],
+            n_used=res["n_used"], conf=res["conf"],
+            window_used=res["window_used"],
+        )
         from . import capture as cap
         saved = cap.write_capture(pa.capture_dir, arr, meta, stats)
     return res, saved
@@ -293,27 +307,27 @@ def report(
     lines = [
         "lcpa decay: %d pulses, %d usable, VFR=%.1f mm³/s, PA-during=%.3f, "
         "errors=%s"
-        % (meta["pulses"], res["n_used"], meta["vfr"], meta["pa"], meta["errs"]),
+        % (meta.pulses, res["n_used"], meta.vfr, meta.pa, meta.errs),
         "  folded SNR=%.1f, group spread=+/-%.4f, slow-tail slack=%.2f"
         % (snr, spread, slack),
         "  tau = %.4f s  =>  pressure advance = %.4f  [%s confidence]"
         % (tau, tau, conf),
     ]
-    if conf == "LOW":
+    if conf == Confidence.LOW:
         lines.append(
             "  LOW confidence: raise PULSES/OFF or check for a hanging blob")
     elif slack >= 0.12:
         lines.append(
             "  note: elevated slow-tail slack -- possible nozzle ooze/blob")
-    pa.report_applied_pa(lines, tau, bool(meta.get("apply", True)))
+    pa.report_applied_pa(lines, tau, bool(meta.apply if meta.apply is not None else True))
     path = pa.register_capture(saved)
     if path:
         lines.append("capture saved: %s" % path)
-    last: DecayLast = {
-        "tau": tau, "spread": spread, "slack": slack,
-        "n_used": res["n_used"], "conf": conf, "snr": snr,
-    }
-    pa._last = {"decay": last}
+    last = DecayLast(
+        tau=tau, spread=spread, slack=slack,
+        n_used=res["n_used"], conf=conf, snr=snr,
+    )
+    pa._last = LastResult(decay=last)
     pa._invalidate_status()
     gcmd.respond_info("\n".join(lines), True)
 
@@ -331,7 +345,7 @@ def cmd_decay(pa: LCPA, gcmd: GCodeCommand) -> None:
         if res is None:
             raise gcmd.error(
                 "lcpa decay: insufficient/unfittable data (errors=%s)"
-                % (meta["errs"],))
+                % (meta.errs,))
         report(pa, gcmd, meta, res, saved)
     finally:
         pa.clear_busy()
