@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from . import capture as capture_mod
 from . import decay as decay_mod
-from . import profiles as profiles_mod
 from . import sweep as sweep_mod
 from .types import (
     ActivityState,
@@ -23,7 +22,6 @@ from .types import (
     CaptureSummary,
     Kind,
     LastResult,
-    ProfileEntry,
     to_dict,
 )
 
@@ -51,9 +49,6 @@ class LCPA:
         # NB: defaults must be JSON types (str, not Path). Kalico copies them
         # into configfile.settings; json.dumps(default=return-same-object)
         # then reports Path as "Circular reference detected" and shuts down.
-        self.profile_path = os.path.expanduser(
-            config.get("profile_path", str(CONFIG_DIR / "profiles.json"))
-        )
         self.capture_dir = os.path.expanduser(
             config.get("capture_dir", str(CONFIG_DIR / "captures"))
         )
@@ -61,9 +56,6 @@ class LCPA:
         self.hotend_default = config.get("hotend", None)
 
         self._load_cell: Any | None = None
-        self._profiles: dict[str, ProfileEntry] = profiles_mod.load_profiles(
-            self.profile_path
-        )
         self._last = LastResult()
         self._activity = ActivityStatus(state=ActivityState.IDLE)
         self._captures_index: list[CaptureSummary] = []
@@ -77,7 +69,6 @@ class LCPA:
         capture_mod.register_commands(self)
         decay_mod.register_commands(self)
         sweep_mod.register_commands(self)
-        profiles_mod.register_commands(self)
 
     # -- command thin wrappers (gcode binds methods on self) -----------------
     cmd_LCPA_SWEEP_help = (
@@ -86,12 +77,8 @@ class LCPA:
         "the undershoot onset instead of walking the full K grid."
     )
     cmd_LCPA_DECAY_help = (
-        "Calibrate pressure advance from post-stop melt-force decay " "(experimental)."
+        "Calibrate pressure advance from post-stop melt-force decay (experimental)."
     )
-    cmd_LCPA_SET_help = "Store a pressure-advance profile"
-    cmd_LCPA_APPLY_help = "Apply a stored pressure-advance profile"
-    cmd_LCPA_FORGET_help = "Delete a stored profile"
-    cmd_LCPA_LIST_help = "List stored pressure-advance profiles"
     cmd_LCPA_DELETE_help = "Delete a saved capture file"
 
     def cmd_LCPA_SWEEP(self, gcmd: GCodeCommand) -> None:
@@ -99,18 +86,6 @@ class LCPA:
 
     def cmd_LCPA_DECAY(self, gcmd: GCodeCommand) -> None:
         decay_mod.cmd_decay(self, gcmd)
-
-    def cmd_LCPA_SET(self, gcmd: GCodeCommand) -> None:
-        profiles_mod.cmd_set(self, gcmd)
-
-    def cmd_LCPA_APPLY(self, gcmd: GCodeCommand) -> None:
-        profiles_mod.cmd_apply(self, gcmd)
-
-    def cmd_LCPA_FORGET(self, gcmd: GCodeCommand) -> None:
-        profiles_mod.cmd_forget(self, gcmd)
-
-    def cmd_LCPA_LIST(self, gcmd: GCodeCommand) -> None:
-        profiles_mod.cmd_list(self, gcmd)
 
     def cmd_LCPA_DELETE(self, gcmd: GCodeCommand) -> None:
         capture_mod.cmd_delete(self, gcmd)
@@ -140,7 +115,7 @@ class LCPA:
             self._handle_ready()
         if self._load_cell is None:
             raise gcmd.error(
-                "lcpa: no load cell found; requires [load_cell] or " "[load_cell_probe]"
+                "lcpa: no load cell found; requires [load_cell] or [load_cell_probe]"
             )
         return self._load_cell
 
@@ -158,9 +133,9 @@ class LCPA:
         extruder = self.printer.lookup_object("toolhead").get_extruder()
         status = extruder.get_status(self.reactor.monotonic())
         if not status.get("can_extrude", False):
+            temp = status.get("temperature", 0.0)
             raise gcmd.error(
-                "lcpa: extruder too cold to extrude (%.1fC)"
-                % (status.get("temperature", 0.0),)
+                f"lcpa: extruder too cold to extrude ({temp:.1f}C)"
             )
 
     def get_pa(self) -> float:
@@ -170,14 +145,17 @@ class LCPA:
         )
 
     def set_pa(self, value: float) -> None:
-        self.gcode.run_script_from_command("SET_PRESSURE_ADVANCE ADVANCE=%.6f" % value)
+        self.gcode.run_script_from_command(
+            f"SET_PRESSURE_ADVANCE ADVANCE={value:.6f}"
+        )
 
     def save_gcode_state(self, name: str = "lcpa") -> None:
-        self.gcode.run_script_from_command("SAVE_GCODE_STATE NAME=%s" % name)
+        self.gcode.run_script_from_command(f"SAVE_GCODE_STATE NAME={name}")
 
     def restore_gcode_state(self, name: str = "lcpa", move: bool = False) -> None:
+        move_flag = " MOVE=1" if move else ""
         self.gcode.run_script_from_command(
-            "RESTORE_GCODE_STATE NAME=%s%s" % (name, " MOVE=1" if move else "")
+            f"RESTORE_GCODE_STATE NAME={name}{move_flag}"
         )
 
     def set_busy(self, method: str, expected_s: float) -> None:
@@ -193,7 +171,7 @@ class LCPA:
 
     @staticmethod
     def pa_command(value: float) -> str:
-        return "SET_PRESSURE_ADVANCE ADVANCE=%.4f" % value
+        return f"SET_PRESSURE_ADVANCE ADVANCE={value:.4f}"
 
     def report_applied_pa(
         self,
@@ -203,11 +181,11 @@ class LCPA:
     ) -> None:
         if apply:
             self.set_pa(value)
-            lines.append("  applied live: pressure advance = %.4f" % value)
+            lines.append(f"  applied live: pressure advance = {value:.4f}")
         lines.append(
-            "  to make it permanent, paste into your slicer's " "filament start g-code:"
+            "  to make it permanent, paste into your slicer's filament start g-code:"
         )
-        lines.append("      %s" % self.pa_command(value))
+        lines.append(f"      {self.pa_command(value)}")
 
     # -- filament / meta -----------------------------------------------------
     def filament_area(self) -> float:
@@ -305,7 +283,6 @@ class LCPA:
     def get_status(self, eventtime: float) -> dict[str, Any]:
         if self._status_dirty:
             self._status_cached = {
-                "profiles": {k: to_dict(v) for k, v in self._profiles.items()},
                 "captures": [to_dict(c) for c in self._captures_index],
                 "last": to_dict(self._last, omit_none=True),
             }

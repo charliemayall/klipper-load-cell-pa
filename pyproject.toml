@@ -9,6 +9,9 @@ dependencies = [
     "numpy",
 ]
 
+[project.optional-dependencies]
+plot = ["plotly"]
+
 [dependency-groups]
 dev = [
     "ty",
@@ -24,6 +27,9 @@ packages = ["lcpa"]
 
 [tool.ty.src]
 include = ["lcpa"]
+
+[tool.ty.analysis]
+allowed-unresolved-imports = ["plotly", "plotly.**"]
 
 [tool.pyright]
 venvPath = "."

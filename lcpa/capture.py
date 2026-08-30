@@ -81,7 +81,7 @@ def write_capture(
     try:
         os.makedirs(capture_dir, exist_ok=True)
         path = os.path.join(
-            capture_dir, "capture_%s.npz" % time.strftime("%Y%m%d-%H%M%S"))
+            capture_dir, f"capture_{time.strftime('%Y%m%d-%H%M%S')}.npz")
         tmp = path + ".tmp"
         with open(tmp, "wb") as fh:
             np.savez(fh, samples=arr, meta=json.dumps(to_dict(meta)),
@@ -97,13 +97,13 @@ def find_capture(capture_dir: str, capture: str | None) -> str:
     if not capture or capture == "latest":
         files = sorted(glob.glob(os.path.join(capture_dir, "capture_*.npz")))
         if not files:
-            raise ValueError("lcpa: no saved captures in %s" % capture_dir)
+            raise ValueError(f"lcpa: no saved captures in {capture_dir}")
         return files[-1]
     for cand in (capture, os.path.join(capture_dir, capture),
                  os.path.join(capture_dir, capture + ".npz")):
         if os.path.exists(cand):
             return cand
-    raise ValueError("lcpa: capture not found: %s" % capture)
+    raise ValueError(f"lcpa: capture not found: {capture}")
 
 
 def refresh_index(capture_dir: str) -> list[CaptureSummary]:
@@ -138,4 +138,4 @@ def cmd_delete(pa: LCPA, gcmd: GCodeCommand) -> None:
     base = os.path.basename(path)
     pa._captures_index = [e for e in pa._captures_index if e.file != base]
     pa._invalidate_status()
-    gcmd.respond_info("lcpa: deleted %s" % base, True)
+    gcmd.respond_info(f"lcpa: deleted {base}", True)

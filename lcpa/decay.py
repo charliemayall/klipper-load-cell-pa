@@ -84,13 +84,12 @@ def parse_params(pa: LCPA, gcmd: GCodeCommand) -> DecayParams:
         "warmup": gcmd.get_int("WARMUP", 10, minval=0, maxval=100),
         "maxmm": gcmd.get_float("MAXFILAMENT", 250.0, above=0.0),
         "retract": gcmd.get_float("RETRACT", 6.0, minval=0.0),
-        "apply": bool(gcmd.get_int("APPLY", 1, minval=0, maxval=1)),
+        "apply": bool(gcmd.get_int("APPLY", 0, minval=0, maxval=1)),
     }
     total = (p["pulses"] + p["warmup"]) * p["pulse"] + p["prime"]
     if total > p["maxmm"]:
         raise gcmd.error(
-            "lcpa decay would extrude %.0fmm (> MAXFILAMENT %.0f)"
-            % (total, p["maxmm"]))
+            f"lcpa decay would extrude {total:.0f}mm (> MAXFILAMENT {p['maxmm']:.0f})")
     return p
 
 
@@ -235,21 +234,21 @@ def capture_decay(
         pa.gcode.run_script_from_command("M83")
         if p["prime"] > 0:
             pa.gcode.run_script_from_command(
-                "G1 E%.4f F%.0f" % (p["prime"], p["flow"] * 60.0))
+                f"G1 E{p['prime']:.4f} F{p['flow'] * 60.0:.0f}")
         for _ in range(p["warmup"]):
             pa.gcode.run_script_from_command(
-                "G1 E%.4f F%.0f" % (p["pulse"], p["flow"] * 60.0))
+                f"G1 E{p['pulse']:.4f} F{p['flow'] * 60.0:.0f}")
             toolhead.dwell(p["off"])
         for _ in range(p["pulses"]):
             pa.gcode.run_script_from_command(
-                "G1 E%.4f F%.0f" % (p["pulse"], p["flow"] * 60.0))
+                f"G1 E{p['pulse']:.4f} F{p['flow'] * 60.0:.0f}")
             toolhead.register_lookahead_callback(lambda pt: stops.append(pt))
             toolhead.dwell(p["off"])
         t_end = toolhead.get_last_move_time()
         samples, errs = collector.collect_until(t_end)
         if p["retract"] > 0:
             pa.gcode.run_script_from_command(
-                "G1 E-%.4f F%.0f" % (p["retract"], p["flow"] * 60.0))
+                f"G1 E-{p['retract']:.4f} F{p['flow'] * 60.0:.0f}")
     finally:
         pa.release_collector(collector)
         try:
@@ -284,16 +283,19 @@ def compute(
     pa: LCPA, arr: NDArray[np.floating], meta: CaptureMeta,
 ) -> tuple[DecayFit | None, tuple[str, Any] | None]:
     res = estimate_decay(arr, meta)
-    if res is None:
-        return None, None
     saved = None
     if pa.save_captures:
-        stats = DecayStats(
-            kind=Kind.DECAY, tau=res["tau"], snr=res["snr"],
-            spread=res["spread"], slack=res["slack"],
-            n_used=res["n_used"], conf=res["conf"],
-            window_used=res["window_used"],
-        )
+        if res is None:
+            stats: DecayStats | dict[str, Any] = {
+                "kind": "decay", "failed": True,
+            }
+        else:
+            stats = DecayStats(
+                kind=Kind.DECAY, tau=res["tau"], snr=res["snr"],
+                spread=res["spread"], slack=res["slack"],
+                n_used=res["n_used"], conf=res["conf"],
+                window_used=res["window_used"],
+            )
         from . import capture as cap
         saved = cap.write_capture(pa.capture_dir, arr, meta, stats)
     return res, saved
@@ -305,24 +307,29 @@ def report(
     tau, snr, spread = res["tau"], res["snr"], res["spread"]
     conf, slack = res["conf"], res["slack"]
     lines = [
-        "lcpa decay: %d pulses, %d usable, VFR=%.1f mm³/s, PA-during=%.3f, "
-        "errors=%s"
-        % (meta.pulses, res["n_used"], meta.vfr, meta.pa, meta.errs),
-        "  folded SNR=%.1f, group spread=+/-%.4f, slow-tail slack=%.2f"
-        % (snr, spread, slack),
-        "  tau = %.4f s  =>  pressure advance = %.4f  [%s confidence]"
-        % (tau, tau, conf),
+        f"lcpa decay: {meta.pulses} pulses, {res['n_used']} usable, "
+        f"VFR={float(meta.vfr or 0):.1f} mm³/s, PA-during={float(meta.pa or 0):.3f}, "
+        f"errors={meta.errs}",
+        f"  folded SNR={snr:.1f}, group spread=+/-{spread:.4f}, "
+        f"slow-tail slack={slack:.2f}",
+        f"  tau = {tau:.4f} s  =>  pressure advance = {tau:.4f}  "
+        f"[{conf} confidence]",
     ]
     if conf == Confidence.LOW:
         lines.append(
             "  LOW confidence: raise PULSES/OFF or check for a hanging blob")
     elif slack >= 0.12:
         lines.append(
-            "  note: elevated slow-tail slack -- possible nozzle ooze/blob")
-    pa.report_applied_pa(lines, tau, bool(meta.apply if meta.apply is not None else True))
+            "  note: elevated slow-tail slack - possible nozzle ooze/blob")
+    pa.report_applied_pa(
+        lines, tau, bool(meta.apply) if meta.apply is not None else False)
     path = pa.register_capture(saved)
     if path:
-        lines.append("capture saved: %s" % path)
+        lines.append(f"capture saved: {path}")
+        from .plot import try_write_plot
+        html = try_write_plot(path)
+        if html:
+            lines.append(f"plot saved: {html}")
     last = DecayLast(
         tau=tau, spread=spread, slack=slack,
         n_used=res["n_used"], conf=conf, snr=snr,
@@ -343,9 +350,16 @@ def cmd_decay(pa: LCPA, gcmd: GCodeCommand) -> None:
         arr, meta = capture_decay(pa, lc, toolhead, p, gcmd)
         res, saved = pa.run_off_reactor(compute, pa, arr, meta)
         if res is None:
+            path = pa.register_capture(saved)
+            extra = f"; capture saved: {path}" if path else ""
+            if path:
+                from .plot import try_write_plot
+                html = try_write_plot(path)
+                if html:
+                    extra += f"; plot saved: {html}"
             raise gcmd.error(
-                "lcpa decay: insufficient/unfittable data (errors=%s)"
-                % (meta.errs,))
+                f"lcpa decay: insufficient/unfittable data "
+                f"(errors={meta.errs}){extra}")
         report(pa, gcmd, meta, res, saved)
     finally:
         pa.clear_busy()

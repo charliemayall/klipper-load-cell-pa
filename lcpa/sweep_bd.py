@@ -35,6 +35,9 @@ from dataclasses import dataclass, field
 import numpy as np
 from numpy.typing import NDArray
 
+# NB: numpy 1 vs 2; trapz renamed trapezoid in 2.0.
+_trapezoid = getattr(np, "trapezoid", None) or getattr(np, "trapz")
+
 
 # Names stored on every cycle. Only BD_DEFAULT_WEIGHTS enter the cost;
 # the others are diagnostics or exclusion gates.
@@ -341,7 +344,7 @@ def _bd_segment(
             rw_t = t[rise_window_mask]
             rw_y = y_tared[rise_window_mask]
             metrics["rise_error_area"] = float(
-                np.trapezoid(np.abs(high_level_tared - rw_y), rw_t)
+                _trapezoid(np.abs(high_level_tared - rw_y), rw_t)
             )
 
     # Trough just after the fall (undershoot / extra extrusion lives here).
@@ -367,7 +370,7 @@ def _bd_segment(
     if int(fall_window_mask.sum()) >= 2:
         fw_t = t[fall_window_mask]
         fw_y = y_tared[fall_window_mask]
-        metrics["fall_error_area"] = float(np.trapezoid(np.abs(fw_y), fw_t))
+        metrics["fall_error_area"] = float(_trapezoid(np.abs(fw_y), fw_t))
 
     if t_trough is not None and trough_idx_global is not None:
         trough_value = float(y_tared[trough_idx_global])
@@ -388,7 +391,7 @@ def _bd_segment(
         if int(recov_mask.sum()) >= 2:
             rt = t[recov_mask]
             ry = y_tared[recov_mask]
-            metrics["tail_area"] = float(np.trapezoid(np.abs(ry), rt))
+            metrics["tail_area"] = float(_trapezoid(np.abs(ry), rt))
             tol = max(3.0 * baseline_noise_std, 1e-9)
             settle_t = float("nan")
             settle_anchor = (
@@ -611,7 +614,6 @@ def analyse_sweep(
     nsamples: list[int] = []
     MIN_COVERAGE = 0.5  # fraction of expected samples present in this K's window
     MAX_DROPOUT_FRAC = 0.05
-    MIN_INCLUDED = 4  # default CYCLES=8; need at least half to median
 
     for seg_idx, k in enumerate(k_values):
         t_lo, t_hi = windows[seg_idx]
@@ -630,7 +632,7 @@ def analyse_sweep(
         dropout_abs = np.asarray(dlist, dtype=float)
 
         if len(seg_t) < 8:
-            notes.append("K=%.4f: only %d samples, skipping" % (k, len(seg_t)))
+            notes.append(f"K={k:.4f}: only {len(seg_t)} samples, skipping")
             segments_by_k[k] = []
             continue
 
@@ -684,7 +686,9 @@ def analyse_sweep(
     _normalise(bd_per_k)
     bd_quality = np.array(
         [
-            quality_mask[i] and bd_per_k[i].n_segments_included >= MIN_INCLUDED
+            quality_mask[i]
+            and bd_per_k[i].n_segments_included
+            >= max(2, bd_per_k[i].n_segments_total // 2)
             for i in range(len(bd_per_k))
         ],
         dtype=bool,
@@ -700,12 +704,11 @@ def analyse_sweep(
     total_incl = sum(r.n_segments_included for r in bd_per_k)
     if total_segs:
         notes.append(
-            "bd: %d/%d segments included across %d K values"
-            % (total_incl, total_segs, len(bd_per_k))
+            f"bd: {total_incl}/{total_segs} segments included across {len(bd_per_k)} K values"
         )
     if in_rate < 100:
         notes.append(
-            "incoming sample rate only %.0f Hz -- analysis may be noisy" % in_rate
+            f"incoming sample rate only {in_rate:.0f} Hz; analysis may be noisy"
         )
 
     return SweepAnalysis(

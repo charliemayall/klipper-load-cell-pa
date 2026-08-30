@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, fields, is_dataclass
 from enum import Enum
-from typing import Any, List, Optional, Tuple, Union
+from typing import Any
 
 
 class Kind(str, Enum):
@@ -32,34 +32,24 @@ class ActivityState(str, Enum):
 @dataclass
 class ActivityStatus:
     state: ActivityState
-    method: Optional[str] = None
-    started: Optional[float] = None
-    expected_s: Optional[float] = None
+    method: str | None = None
+    started: float | None = None
+    expected_s: float | None = None
 
 
 @dataclass
 class CaptureSummary:
     file: str
-    kind: Optional[Kind] = None
+    kind: Kind | None = None
     time: float = 0.0
-    material: Optional[str] = None
-    brand: Optional[str] = None
-    hotend: Optional[str] = None
-    notes: Optional[str] = None
-    hotend_target: Optional[float] = None
-    vfr: Optional[float] = None
-    result: Optional[float] = None
-    confidence: Optional[Union[Confidence, str]] = None
-
-
-@dataclass
-class ProfileEntry:
-    pa: float
-    material: str
-    brand: Optional[str] = None
-    temp: int = 0
-    updated: str = ""
-    source: str = ""
+    material: str | None = None
+    brand: str | None = None
+    hotend: str | None = None
+    notes: str | None = None
+    hotend_target: float | None = None
+    vfr: float | None = None
+    result: float | None = None
+    confidence: Confidence | str | None = None
 
 
 @dataclass
@@ -67,15 +57,15 @@ class SweepPerKRow:
     k: float
     segs_inc: int
     segs_tot: int
-    overshoot: Optional[float] = None
-    undershoot: Optional[float] = None
+    overshoot: float | None = None
+    undershoot: float | None = None
 
 
 @dataclass
 class SweepLast:
-    k_opt: Optional[float]
+    k_opt: float | None
     sample_rate_hz: float
-    per_k: List[SweepPerKRow]
+    per_k: list[SweepPerKRow]
 
 
 @dataclass
@@ -90,8 +80,8 @@ class DecayLast:
 
 @dataclass
 class LastResult:
-    sweep: Optional[SweepLast] = None
-    decay: Optional[DecayLast] = None
+    sweep: SweepLast | None = None
+    decay: DecayLast | None = None
 
 
 @dataclass
@@ -99,45 +89,45 @@ class CaptureMeta:
     schema_version: int = 1
     lcpa_version: str = ""
     klipper_version: str = ""
-    kind: Optional[Kind] = None
+    kind: Kind | None = None
     sensor: str = ""
     sps: float = 0.0
-    hotend_target: Optional[float] = None
-    hotend_temp: Optional[float] = None
+    hotend_target: float | None = None
+    hotend_temp: float | None = None
     filament_area: float = 0.0
-    material: Optional[str] = None
-    brand: Optional[str] = None
-    hotend: Optional[str] = None
-    notes: Optional[str] = None
+    material: str | None = None
+    brand: str | None = None
+    hotend: str | None = None
+    notes: str | None = None
     # decay
-    vfr: Optional[float] = None
-    excitation_s: Optional[float] = None
-    pulse: Optional[float] = None
-    off: Optional[float] = None
-    pulses: Optional[int] = None
-    pa: Optional[float] = None
-    prime: Optional[float] = None
-    warmup: Optional[float] = None  # decay: pulse count; sweep: first-leg multiplier
-    window: Optional[float] = None
-    retract: Optional[float] = None
-    stops: Optional[List[float]] = None
-    apply: Optional[bool] = None
-    snrmin: Optional[float] = None
-    t0: Optional[float] = None
+    vfr: float | None = None
+    excitation_s: float | None = None
+    pulse: float | None = None
+    off: float | None = None
+    pulses: int | None = None
+    pa: float | None = None
+    prime: float | None = None
+    warmup: float | None = None  # decay: pulse count; sweep: first-leg multiplier
+    window: float | None = None
+    retract: float | None = None
+    stops: list[float] | None = None
+    apply: bool | None = None
+    snrmin: float | None = None
+    t0: float | None = None
     errs: Any = None
     # sweep
-    vfr_low: Optional[float] = None
-    tslow: Optional[float] = None
-    tfast: Optional[float] = None
-    cycles: Optional[int] = None
-    orig_pa: Optional[float] = None
-    ks: Optional[List[float]] = None
-    kstep: Optional[float] = None
-    wobble: Optional[float] = None
-    wobble_axis: Optional[str] = None
-    accel: Optional[float] = None
-    windows: Optional[List[Tuple[float, float]]] = None
-    transitions: Optional[List[Tuple[List[float], List[float]]]] = None
+    vfr_low: float | None = None
+    tslow: float | None = None
+    tfast: float | None = None
+    cycles: int | None = None
+    orig_pa: float | None = None
+    ks: list[float] | None = None
+    kstep: float | None = None
+    wobble: float | None = None
+    wobble_axis: str | None = None
+    accel: float | None = None
+    windows: list[tuple[float, float]] | None = None
+    transitions: list[tuple[list[float], list[float]]] | None = None
 
 
 @dataclass
@@ -155,7 +145,7 @@ class DecayStats:
 @dataclass
 class SweepStats:
     kind: Kind
-    k_opt: Optional[float]
+    k_opt: float | None
     sample_rate_hz: float
 
 
@@ -186,17 +176,6 @@ def _enum_or(val: Any, enum_cls: type[Enum]) -> Any:
     return enum_cls(val)
 
 
-def profile_entry_from_dict(d: dict[str, Any]) -> ProfileEntry:
-    return ProfileEntry(
-        pa=float(d["pa"]),
-        material=str(d["material"]),
-        brand=d.get("brand"),
-        temp=int(d.get("temp", 0)),
-        updated=str(d.get("updated", "")),
-        source=str(d.get("source", "")),
-    )
-
-
 def capture_meta_from_dict(d: dict[str, Any]) -> CaptureMeta:
     meta = CaptureMeta()
     for f in fields(CaptureMeta):
@@ -224,7 +203,7 @@ def _self_check() -> None:
         conf=Confidence.HIGH, snr=12.0))
     assert "sweep" not in to_dict(last, omit_none=True)
     assert to_dict(last, omit_none=True)["decay"]["conf"] == "HIGH"
-    assert "%s" % Confidence.HIGH == "HIGH"
+    assert f"{Confidence.HIGH}" == "HIGH"
 
 
 _self_check()

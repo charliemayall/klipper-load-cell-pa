@@ -48,7 +48,8 @@ class UndershootKnee:
         i = min(range(len(self.ks)), key=lambda j: abs(self.ks[j] - k))
         if self.u[i] is not None:
             return
-        self.u[i] = float(undershoot)
+        u_now = float(undershoot)
+        self.u[i] = u_now
         self.probes.append(self.ks[i])
         if self._thr is None:
             if self.u[0] is None or self.u[-1] is None:
@@ -62,7 +63,7 @@ class UndershootKnee:
                 self._hi = 0
                 return
         assert self._thr is not None
-        if self.u[i] >= self._thr:
+        if u_now >= self._thr:
             self._hi = min(self._hi, i)
         else:
             self._lo = max(self._lo, i)
@@ -76,7 +77,9 @@ class UndershootKnee:
 
     def note(self) -> str:
         opt = self.k_opt()
-        opt_s = "%.4f" % opt if opt is not None else "none"
-        probed = ", ".join("%.3f" % k for k in self.probes)
-        return "SEARCH=knee probes [%s] -> %s (n=%d/%d)" % (
-            probed, opt_s, len(self.probes), len(self.ks))
+        opt_s = f"{opt:.4f}" if opt is not None else "none"
+        probed = ", ".join(f"{k:.3f}" for k in self.probes)
+        return (
+            f"SEARCH=knee probes [{probed}] -> {opt_s} "
+            f"(n={len(self.probes)}/{len(self.ks)})"
+        )

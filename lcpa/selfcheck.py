@@ -10,8 +10,10 @@ import sys
 import numpy as np
 
 from lcpa.decay import fit_tau, fold_decay
-from lcpa.sweep_bd import analyse_sweep
+from lcpa.sweep import analyse
+from lcpa.sweep_bd import SweepAnalysis, _trapezoid, analyse_sweep
 from lcpa.sweep_search import UndershootKnee
+from lcpa.types import CaptureMeta
 
 
 def _check_decay_fit() -> None:
@@ -22,9 +24,9 @@ def _check_decay_fit() -> None:
     r = fit_tau(te, fe, window=0.14)
     assert r is not None, "fit_tau returned None on clean exp"
     tau, amp, c, rms = r
-    assert abs(tau - tau_true) < 0.003, "tau=%.5f want ~%.5f" % (tau, tau_true)
-    assert amp > 50, "amp too small: %s" % amp
-    assert rms < 1.0, "rms too high: %s" % rms
+    assert abs(tau - tau_true) < 0.003, f"tau={tau:.5f} want ~{tau_true:.5f}"
+    assert amp > 50, f"amp too small: {amp}"
+    assert rms < 1.0, f"rms too high: {rms}"
     _ = c
 
 
@@ -49,8 +51,7 @@ def _check_sweep_empty() -> None:
     assert "too few samples" in res.notes[0]
 
 
-def _check_sweep_synthetic_valley() -> None:
-    # Build a crude force trace: overshoot grows with |K - 0.04|.
+def _synthetic_valley(cycles: int) -> SweepAnalysis:
     ks = [0.02, 0.03, 0.04, 0.05, 0.06]
     dt = 0.002
     t_parts: list[np.ndarray] = []
@@ -59,12 +60,10 @@ def _check_sweep_synthetic_valley() -> None:
     transitions: list[tuple[list[float], list[float]]] = []
     t_cursor = 0.0
     slow_half, fast_half = 0.4, 0.25
-    cycles = 6
     for k in ks:
         t_lo = t_cursor
         rising: list[float] = []
         falling: list[float] = []
-        # leading slow
         n_lead = int(slow_half / dt)
         t_seg = t_cursor + np.arange(n_lead) * dt
         y_seg = np.full(n_lead, 10.0)
@@ -75,7 +74,6 @@ def _check_sweep_synthetic_valley() -> None:
             rising.append(t_cursor)
             n_f = int(fast_half / dt)
             t_f = t_cursor + np.arange(n_f) * dt
-            # step to high with overshoot proportional to |k-0.04|
             over = 40.0 * abs(k - 0.04) + 5.0
             y_f = np.full(n_f, 30.0)
             y_f[: max(1, n_f // 8)] = 30.0 + over
@@ -95,14 +93,38 @@ def _check_sweep_synthetic_valley() -> None:
         transitions.append((rising, falling))
     t_rel = np.concatenate(t_parts)
     force = np.concatenate(y_parts)
-    # add tiny noise so std gates don't trip oddly
     rng = np.random.default_rng(0)
     force = force + rng.normal(0, 0.2, size=force.shape)
-    res = analyse_sweep(
+    return analyse_sweep(
         t_rel, force, ks, windows, transitions,
         slow_half_s=slow_half, fast_half_s=fast_half)
+
+
+def _check_sweep_synthetic_valley() -> None:
+    res = _synthetic_valley(cycles=6)
     assert res.k_opt is not None, "expected a k_opt on synthetic valley"
-    assert abs(res.k_opt - 0.04) < 0.015, "k_opt=%.4f want ~0.04" % res.k_opt
+    assert abs(res.k_opt - 0.04) < 0.015, f"k_opt={res.k_opt:.4f} want ~0.04"
+
+
+def _check_sweep_three_cycles() -> None:
+    res = _synthetic_valley(cycles=3)
+    assert res.k_opt is not None, "CYCLES=3 should still yield k_opt"
+    assert abs(res.k_opt - 0.04) < 0.015, f"k_opt={res.k_opt:.4f} want ~0.04"
+
+
+def _check_trapz() -> None:
+    y = np.array([0.0, 1.0, 1.0, 0.0])
+    x = np.array([0.0, 1.0, 2.0, 3.0])
+    got = float(_trapezoid(y, x))
+    assert abs(got - 2.0) < 1e-9, f"trapz={got} want 2"
+
+
+def _check_analyse_partial_meta() -> None:
+    arr = np.zeros((12, 4))
+    arr[:, 0] = np.linspace(0.0, 1.0, 12)
+    meta = CaptureMeta()
+    res = analyse(arr, meta)
+    assert res.k_opt is None
 
 
 def _check_knee_search() -> None:
@@ -118,8 +140,8 @@ def _check_knee_search() -> None:
         s.observe(k, us[ks.index(k)])
         n += 1
         assert n <= len(ks)
-    assert s.k_opt() == 0.02, "knee=%s want 0.02" % s.k_opt()
-    assert n < len(ks), "knee used the full grid (%d)" % n
+    assert s.k_opt() == 0.02, f"knee={s.k_opt()} want 0.02"
+    assert n < len(ks), f"knee used the full grid ({n})"
 
     flat = UndershootKnee(ks)
     for k in (ks[0], ks[-1]):
@@ -129,12 +151,25 @@ def _check_knee_search() -> None:
     assert flat.k_opt() is None
 
 
+def _check_plot() -> None:
+    try:
+        import plotly  # type: ignore[unresolved-import]  # noqa: F401
+    except ImportError:
+        return
+    from lcpa.plot import selfcheck as plot_selfcheck
+    plot_selfcheck()
+
+
 def main() -> int:
     _check_decay_fit()
     _check_fold()
     _check_sweep_empty()
     _check_sweep_synthetic_valley()
+    _check_sweep_three_cycles()
+    _check_trapz()
+    _check_analyse_partial_meta()
     _check_knee_search()
+    _check_plot()
     print("lcpa selfcheck: ok")
     return 0
 
