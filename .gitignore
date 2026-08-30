@@ -1,8 +1,18 @@
 .venv/
 __pycache__/
 *.py[cod]
+*$py.class
 .ruff_cache/
 .ty_cache/
+.mypy_cache/
 dist/
+build/
 *.egg-info/
 .python-version
+.DS_Store
+
+# generated / local - a clone should not need these
+captures/
+.worktrees/
+*.npz
+*.html

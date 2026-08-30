@@ -1,35 +1,48 @@
 # lcpa
 
-Load-cell pressure-advance calibration for Klipper. It is a console extra: you run g-code, read the result, and paste `SET_PRESSURE_ADVANCE` into your slicer's filament start g-code. There is no profile store and no web UI.
+Load-cell pressure-advance calibration for Klipper. You park the nozzle in free air, run one g-code command, and paste the printed `SET_PRESSURE_ADVANCE` line into your slicer's filament start g-code.
 
-**Sweep** (`LCPA_SWEEP`) is the method to use. It sets a sequence of K values, extrudes an in-air slow/fast square wave at each one, and scores how well melt force tracks those steps. `K_opt` is the K at the cost valley.
+There is no web UI and no profile store. The printer's live PA is left alone unless you pass `APPLY=1`.
 
-**Decay** (`LCPA_DECAY`) is experimental. It pulses the extruder at PA=0, fits the post-stop force decay, and reports tau as pressure advance.
+**Sweep** (`LCPA_SWEEP`) is the command to use. It tries a grid of K values with a slow/fast extrusion square wave and picks the K whose melt force tracks those steps most cleanly.
 
-You park the nozzle in free air. lcpa does not home, does not move to a dock, and does not change live PA unless you pass `APPLY=1`.
+**Decay** (`LCPA_DECAY`) is experimental. Prefer Sweep if the two disagree.
+
+## Requirements
+
+- Klipper (or Kalico) with a working [`[load_cell]`](https://www.klipper3d.org/Config_Reference.html#load_cell) or [`[load_cell_probe]`](https://www.klipper3d.org/Config_Reference.html#load_cell_probe)
+- numpy in Klipper's Python venv (`install.sh` installs it; stock Klipper does not ship it)
 
 ## Install
 
-Needs a working `[load_cell]` or `[load_cell_probe]`, and numpy in the Klipper venv.
+On the printer (SSH):
 
-1. Copy or symlink the inner package (`lcpa/` next to this README) to `~/klipper/klippy/extras/lcpa`. After that, `~/klipper/klippy/extras/lcpa/__init__.py` must exist.
-2. Install numpy: `~/klippy-env/bin/pip install numpy`
-3. Add `[lcpa]` to `printer.cfg`. Sweep also needs a raised extrude-cross-section (see below).
-4. Restart the Klipper service: `systemctl restart klipper`. A Mainsail RESTART / FIRMWARE_RESTART does not reload extras.
+```bash
+git clone https://github.com/charliemayall/klipper-load-cell-pa.git ~/lcpa
+cd ~/lcpa
+./install.sh
+```
+
+The script links the extra into `~/klipper/klippy/extras/lcpa`, installs numpy if needed, and writes `~/printer_data/config/lcpa.cfg` if you do not already have a `[lcpa]` section.
+
+Add to `printer.cfg`:
 
 ```ini
-[lcpa]
-# capture_dir: ~/printer_data/config/lcpa/captures
-# save_captures: True
-# hotend: Bondtech INDX
+[include lcpa.cfg]
 
 [extruder]
 max_extrude_cross_section: 200
 ```
 
-`max_extrude_cross_section: 200` is required for Sweep. Sweep couples a tiny XY wobble to a large E so Klipper will apply PA (Klipper ignores PA on extrude-only moves). The stock limit (~0.64) will abort Sweep and print the value to set. Decay does not need it.
+`max_extrude_cross_section: 200` goes on your existing `[extruder]` block. Sweep moves a lot of filament with a 0.05 mm XY wobble so Klipper will apply PA (it ignores PA on extrude-only moves). The stock limit (~0.64) will abort Sweep and print the value to set. Decay does not need it.
 
-## Config keys
+Restart the Klipper **service**. A Mainsail RESTART / FIRMWARE_RESTART does not reload extras:
+
+```bash
+sudo systemctl restart klipper
+```
+
+Optional `[lcpa]` keys (all of these have defaults):
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -37,28 +50,46 @@ max_extrude_cross_section: 200
 | `save_captures` | `True` | Write a capture after Sweep or Decay |
 | `hotend` | unset | Label stored on every capture |
 
-There is no `profile_path`. Filament diameter comes from the extruder (`filament_area`); if that is missing, lcpa assumes 1.75 mm.
+Filament diameter comes from the extruder. If that is missing, lcpa assumes 1.75 mm.
 
-## Workflow
+To update later: `cd ~/lcpa && git pull && ./install.sh`, then restart the Klipper service again. `install.sh` registers Moonraker's update manager on the first install, so Mainsail/Fluidd can pull and restart for you.
 
-1. Home XY (Sweep's wobble needs it). Park the nozzle in free air, not over the bed. Heat until the extruder can extrude. Optionally disable jam / filament-force detection so in-air extrusion does not trip it.
-2. Run `LCPA_SWEEP`. Defaults are fine for a first run.
-3. Read `K_opt` in the console table. Copy the printed `SET_PRESSURE_ADVANCE ADVANCE=...` line into the slicer's filament start g-code.
-4. Optional: `scp` the `.npz` off the printer and plot it (see [Captures and plots](#captures-and-plots)). The HTML square-wave gallery is for inspecting the trace, not required to pick a K.
+## First calibration
 
-Live PA is restored when the command finishes. `APPLY` defaults to 0, so the printer's PA is unchanged unless you pass `APPLY=1`.
+Do this idle, not mid-print. Have somewhere for a noodle to fall: a default Sweep uses about 200 mm of filament.
+
+1. Home XY (Sweep's wobble needs a homed axis). Jog the nozzle to a free-air spot, clear of the bed and clips. Stay a few mm inside the XY limits. lcpa does not home and does not move to a dock.
+2. Heat until the extruder can extrude (`M109` or your usual). If jam / filament-force detection treats in-air extrusion as a print fault, turn that off for the run.
+3. In the console: `LCPA_SWEEP`
+4. Copy the printed `SET_PRESSURE_ADVANCE ADVANCE=...` line into the slicer's filament start g-code for that filament.
+
+Defaults are the right first run. Live PA is restored when the command finishes.
+
+If the console says `K_opt` is at the LOW or HIGH edge of the grid, widen the range and run again (`KSTART=0` is already the low end; raise `KEND` if it sat on 0.08).
+
+## If it fails
+
+| Message | Fix |
+| --- | --- |
+| `unknown command: LCPA_SWEEP` | Extra did not load. Confirm `~/klipper/klippy/extras/lcpa/__init__.py` exists and you restarted the **service**, not Mainsail RESTART. |
+| `no load cell` | `[load_cell]` or `[load_cell_probe]` is missing or not streaming. |
+| `extruder too cold` | Heat first. |
+| `Y axis not homed` (or X) | Home, then park. Do not home after parking. Or `WOBBLEAXIS=X` if that axis is the one you homed. |
+| `max_extrude_cross_section` | Add `max_extrude_cross_section: 200` under `[extruder]`, restart the service. |
+| `WOBBLE=0` warning | Stop. Extrude-only moves get no PA, so the K sweep is meaningless. Leave wobble at the default. |
+| Hit a Y/X limit | Park further inside the bed and retry, or `WOBBLEAXIS=X`. |
+
+## How to read the Sweep table
+
+One row per K: included/total cycles (`segs`), median overshoot, median undershoot.
+
+Overshoot is the force peak above the fast-leg plateau (too little PA). Undershoot is how far the trough drops below the slow-leg baseline after the fast-to-slow fall (too much PA). `K_opt` is the cost-valley of those scores. That number is the pressure advance to paste.
+
+`segs` like `3/8` means most cycles at that K were dropped. That K may not compete for `K_opt`. If no K passes the quality gate, the command reports no `K_opt`.
 
 ## LCPA_SWEEP
 
-For each K on `[KSTART, KEND]`, set PA, then extrude `CYCLES` of fast then slow. A 0.05 mm wobble on `WOBBLEAXIS` travels with each E leg so Klipper actually applies pressure advance.
-
-**`WOBBLE=0` means Klipper applies no PA.** The moves are extrude-only, the K sweep does nothing, and `K_opt` is not a usable PA. Leave wobble at the default unless you are debugging motion.
-
-Sweep needs the wobble axis homed. You still park in free air yourself.
-
-### Parameters
-
-Defaults below are the release defaults (`KSTART=0.0`, `APPLY=0`).
+For each K on `[KSTART, KEND]`, set PA, then extrude `CYCLES` of fast then slow. A 0.05 mm wobble on `WOBBLEAXIS` travels with each E leg.
 
 | Param | Default | Meaning |
 | --- | --- | --- |
@@ -70,36 +101,21 @@ Defaults below are the release defaults (`KSTART=0.0`, `APPLY=0`).
 | `KSTART` | 0.0 | First K |
 | `KEND` | 0.08 | Last K (must be `>= KSTART`) |
 | `KSTEP` | 0.01 | K grid spacing |
-| `SEARCH` | `grid` | `grid` walks every K and picks the cost-valley `K_opt`. `knee` probes fewer K values and reports the undershoot-onset knee instead |
+| `SEARCH` | `grid` | `grid` walks every K. `knee` bisects for the undershoot onset instead |
 | `WARMUP` | 4.0 | Slow lead-in on the first K, as a multiple of `TSLOW` (1-30) |
 | `MAXFILAMENT` | 400.0 | Abort if estimated extrusion (mm of filament) would exceed this |
 | `WOBBLEAXIS` | `Y` | Axis for the PA-enabling dither: `X` or `Y` |
-| `WOBBLE` | 0.05 | Dither amplitude, mm. `0` disables PA (see warning above) |
+| `WOBBLE` | 0.05 | Dither amplitude, mm. `0` disables PA |
 | `ACCEL` | 1000.0 | Accel used during wobble; restored afterwards |
-| `APPLY` | 0 | `1` writes `K_opt` to live PA after the run. `0` leaves live PA alone |
-| `PRIME` | 20.0 | Prime extrusion before the first K, mm of filament. `0` skips |
+| `APPLY` | 0 | `1` writes `K_opt` to live PA after the run |
+| `PRIME` | 20.0 | Prime before the first K, mm of filament. `0` skips |
 | `RETRACT` | 6.0 | Retract after the last K, mm. `0` skips |
 
-### How to read the Sweep table
-
-The console prints one row per K: included/total cycles (`segs`), median **overshoot**, median **undershoot**.
-
-- Overshoot is the force peak above the fast-leg plateau after the slow-to-fast rise. High overshoot with low undershoot means too little PA.
-- Undershoot is how far the trough goes below the tared baseline after the fast-to-slow fall. High undershoot means too much PA (the nozzle dumps extra melt).
-- `K_opt` is the valley of a cost that weights overshoot and undershoot heaviest. On `SEARCH=grid` it can sit between grid steps. That number is the pressure advance to use.
-- `segs` like `3/8` means most cycles at that K were dropped (thin capture or dropouts). That K still appears in the table but may not compete for `K_opt`. If no K passes the quality gate, the command reports no `K_opt`.
-- **LOW edge** / **HIGH edge** warnings mean `K_opt` is at the end of the grid you ran. Lower `KSTART` or raise `KEND` and run again. `KSTART=0` is the default so a low-PA filament is not stuck on the low wall.
-- Paste the printed `SET_PRESSURE_ADVANCE ADVANCE=...` line into the slicer. lcpa does not remember it for you.
-
-`SEARCH=knee` is a shorter path: it bisects until undershoot jumps to about 3x the `KSTART` floor, and reports that knee as `K_opt`. Use `grid` unless you already know you want the knee.
+`SEARCH=knee` is a shorter path. Use `grid` unless you already know you want the knee.
 
 ## LCPA_DECAY
 
-Experimental. Pulse+stop at PA=0, fold the post-stop force, fit `A * exp(-t/tau) + C` on the early window. The reported tau is the pressure-advance value.
-
-Decay is extrude-only. It does not need XY homed or `max_extrude_cross_section`.
-
-### Parameters
+Experimental. Pulse+stop at PA=0, fold the post-stop force, fit `A * exp(-t/tau) + C` on the early window. Tau is the pressure-advance value. Decay is extrude-only: no XY home, no `max_extrude_cross_section`.
 
 | Param | Default | Meaning |
 | --- | --- | --- |
@@ -112,46 +128,34 @@ Decay is extrude-only. It does not need XY homed or `max_extrude_cross_section`.
 | `WARMUP` | 10 | Discarded pulses before the counted ones (0-100). Not the same unit as Sweep's `WARMUP` |
 | `MAXFILAMENT` | 250.0 | Abort if estimated extrusion would exceed this, mm |
 | `RETRACT` | 6.0 | Retract after the last pulse, mm. `0` skips |
-| `APPLY` | 0 | `1` writes tau to live PA after the run. `0` leaves live PA alone |
+| `APPLY` | 0 | `1` writes tau to live PA after the run |
 
-### How to read the Decay report
-
-- **tau** is the pressure advance, in seconds. Paste `SET_PRESSURE_ADVANCE ADVANCE=<tau>`.
-- **SNR** is folded-signal amplitude over fit RMS. Higher is a cleaner exponential.
-- **spread** is the standard deviation of tau across pulse groups. Large spread means the pulses do not agree.
-- **slack** is leftover force in the slow tail, as a fraction of amplitude. High slack (the console warns at 0.12) often means nozzle ooze or a hanging blob.
-- **confidence** is `HIGH`, `MED`, or `LOW`. HIGH needs SNR >= 10, spread < 0.006, slack < 0.12. MED needs SNR >= 5, spread < 0.012, slack < 0.20. Anything else is LOW: raise `PULSES` / `OFF`, or check for a hanging blob.
-
-Prefer Sweep when the two methods disagree.
+Tau is the pressure advance. SNR is folded amplitude over fit RMS. Spread is tau disagreement across pulse groups. Slack is leftover slow-tail force; the console warns at 0.12 (often a blob). Confidence is `HIGH` / `MED` / `LOW` from those scores. LOW: raise `PULSES` / `OFF`, or wipe the nozzle.
 
 ## LCPA_DELETE
 
-Deletes a saved capture file.
+Deletes a saved capture. `CAPTURE` is required: basename, path, or `latest`.
 
-| Param | Default | Meaning |
-| --- | --- | --- |
-| `CAPTURE` | required | Basename, path, or `latest` |
-
-Example: `LCPA_DELETE CAPTURE=latest`
+```gcode
+LCPA_DELETE CAPTURE=latest
+```
 
 ## Captures and plots
 
-Captures land at `~/printer_data/config/lcpa/captures/capture_YYYYMMDD-HHMMSS.npz` when `save_captures` is on. Calibration does not depend on plotting them.
+Captures land at `~/printer_data/config/lcpa/captures/capture_YYYYMMDD-HHMMSS.npz`. You do not need them to pick a K.
 
-On a machine with this repo and the plot extra:
+On a computer with this repo:
 
 ```bash
 scp printer:~/printer_data/config/lcpa/captures/capture_YYYYMMDD-HHMMSS.npz .
 uv run --extra plot python -m lcpa.plot capture_YYYYMMDD-HHMMSS.npz
 ```
 
-That writes `capture_YYYYMMDD-HHMMSS.html` next to the `.npz`. Sweep HTML includes a square-wave gallery (first K, `K_opt`, last K) plus overshoot/undershoot vs K.
-
-If plotly is installed in the printer's Klipper venv, Sweep and Decay may also write HTML next to the capture. That is optional. You do not need plotly on the printer to calibrate.
+That writes `capture_YYYYMMDD-HHMMSS.html` next to the `.npz`. Sweep HTML is a square-wave gallery (first K, `K_opt`, last K) plus overshoot/undershoot vs K. Plotly on the printer is optional and not required to calibrate.
 
 ## Development
 
-From the repo root (not required on the printer):
+From this repo (not required on the printer):
 
 ```bash
 uv sync
@@ -159,6 +163,6 @@ uv run ty check
 uv run python -m lcpa.selfcheck
 ```
 
-`uv sync --extra plot` adds plotly for `python -m lcpa.plot`. The printer does not need it.
+`uv sync --extra plot` adds plotly for `python -m lcpa.plot`.
 
 License is AGPL-3.0-or-later. Lineage and credits: [CREDITS.md](CREDITS.md).
