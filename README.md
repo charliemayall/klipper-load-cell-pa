@@ -104,13 +104,10 @@ Decay is extrude-only. It does not need XY homed or `max_extrude_cross_section`.
 | Param | Default | Meaning |
 | --- | --- | --- |
 | `VFR` | 18.0 | Pulse volumetric flow, mm³/s |
-| `EXCITATION` | 0.27 | Pulse duration, s, used when `PULSE` is omitted. Converted to filament mm as `EXCITATION * linear_flow` |
-| `PULSE` | `EXCITATION * flow` | Filament extruded per pulse, mm. Overrides `EXCITATION` when set |
+| `EXCITATION` | 0.27 | Pulse duration, s. Filament per pulse is `EXCITATION * linear_flow` |
 | `OFF` | 0.5 | Dwell after each pulse, s (0.1-5) |
 | `PULSES` | 20 | Counted pulses in the fit (3-200) |
-| `PA` | 0.0 | Pressure advance during the pulses. Leave at 0; the fit assumes a PA-off excitation |
 | `WINDOW` | 0.14 | Early-window length for the exponential fit, s (max 0.5) |
-| `SNRMIN` | 4.0 | Written onto the capture. The fit ignores it; confidence uses the SNR cuts below |
 | `PRIME` | 20.0 | Prime before warmup, mm. `0` skips |
 | `WARMUP` | 10 | Discarded pulses before the counted ones (0-100). Not the same unit as Sweep's `WARMUP` |
 | `MAXFILAMENT` | 250.0 | Abort if estimated extrusion would exceed this, mm |

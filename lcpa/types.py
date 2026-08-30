@@ -42,10 +42,7 @@ class CaptureSummary:
     file: str
     kind: Kind | None = None
     time: float = 0.0
-    material: str | None = None
-    brand: str | None = None
     hotend: str | None = None
-    notes: str | None = None
     hotend_target: float | None = None
     vfr: float | None = None
     result: float | None = None
@@ -95,10 +92,7 @@ class CaptureMeta:
     hotend_target: float | None = None
     hotend_temp: float | None = None
     filament_area: float = 0.0
-    material: str | None = None
-    brand: str | None = None
     hotend: str | None = None
-    notes: str | None = None
     # decay
     vfr: float | None = None
     excitation_s: float | None = None
@@ -112,7 +106,6 @@ class CaptureMeta:
     retract: float | None = None
     stops: list[float] | None = None
     apply: bool | None = None
-    snrmin: float | None = None
     t0: float | None = None
     errs: Any = None
     # sweep

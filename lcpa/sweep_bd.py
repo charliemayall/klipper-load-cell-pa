@@ -35,9 +35,6 @@ from dataclasses import dataclass, field
 import numpy as np
 from numpy.typing import NDArray
 
-# NB: numpy 1 vs 2; trapz renamed trapezoid in 2.0.
-_trapezoid = getattr(np, "trapezoid", None) or getattr(np, "trapz")
-
 
 # Names stored on every cycle. Only BD_DEFAULT_WEIGHTS enter the cost;
 # the others are diagnostics or exclusion gates.
@@ -344,7 +341,7 @@ def _bd_segment(
             rw_t = t[rise_window_mask]
             rw_y = y_tared[rise_window_mask]
             metrics["rise_error_area"] = float(
-                _trapezoid(np.abs(high_level_tared - rw_y), rw_t)
+                np.trapezoid(np.abs(high_level_tared - rw_y), rw_t)
             )
 
     # Trough just after the fall (undershoot / extra extrusion lives here).
@@ -370,7 +367,7 @@ def _bd_segment(
     if int(fall_window_mask.sum()) >= 2:
         fw_t = t[fall_window_mask]
         fw_y = y_tared[fall_window_mask]
-        metrics["fall_error_area"] = float(_trapezoid(np.abs(fw_y), fw_t))
+        metrics["fall_error_area"] = float(np.trapezoid(np.abs(fw_y), fw_t))
 
     if t_trough is not None and trough_idx_global is not None:
         trough_value = float(y_tared[trough_idx_global])
@@ -391,7 +388,7 @@ def _bd_segment(
         if int(recov_mask.sum()) >= 2:
             rt = t[recov_mask]
             ry = y_tared[recov_mask]
-            metrics["tail_area"] = float(_trapezoid(np.abs(ry), rt))
+            metrics["tail_area"] = float(np.trapezoid(np.abs(ry), rt))
             tol = max(3.0 * baseline_noise_std, 1e-9)
             settle_t = float("nan")
             settle_anchor = (

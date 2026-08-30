@@ -152,7 +152,7 @@ def report(
             f"{_num(bd.medians.get('undershoot', float('nan')))}"
         )
     k_opt = res.k_opt
-    apply = bool(meta.apply) if meta.apply is not None else False
+    apply = bool(meta.apply)
     if k_opt is not None:
         lines.append(
             f"  Sweep K_opt = {k_opt:.4f}  =>  pressure advance = {k_opt:.4f}"
@@ -206,7 +206,7 @@ def _undershoot_chunk(
     tslow: float,
     tfast: float,
 ) -> float:
-    if arr is None or len(arr) < 20:
+    if len(arr) < 20:
         return 0.0
     res = sweep_bd.analyse_sweep(
         arr[:, 0] - t0,

@@ -39,9 +39,7 @@ class DecayParams(TypedDict):
     pulse: float
     off: float
     pulses: int
-    pa: float
     window: float
-    snrmin: float
     prime: float
     warmup: int
     maxmm: float
@@ -68,18 +66,13 @@ def parse_params(pa: LCPA, gcmd: GCodeCommand) -> DecayParams:
     vfr = gcmd.get_float("VFR", 18.0, above=0.0)
     flow = pa.vol_to_lin(vfr)
     excit = gcmd.get_float("EXCITATION", 0.27, above=0.0)
-    pulse = gcmd.get_float("PULSE", None, above=0.0)
-    if pulse is None:
-        pulse = excit * flow
     p: DecayParams = {
         "vfr": vfr,
         "flow": flow,
-        "pulse": pulse,
+        "pulse": excit * flow,
         "off": gcmd.get_float("OFF", 0.5, above=0.1, maxval=5.0),
         "pulses": gcmd.get_int("PULSES", 20, minval=3, maxval=200),
-        "pa": gcmd.get_float("PA", 0.0, minval=0.0),
         "window": gcmd.get_float("WINDOW", DEFAULT_WINDOW, above=0.0, maxval=0.5),
-        "snrmin": gcmd.get_float("SNRMIN", 4.0, minval=0.0),
         "prime": gcmd.get_float("PRIME", 20.0, minval=0.0),
         "warmup": gcmd.get_int("WARMUP", 10, minval=0, maxval=100),
         "maxmm": gcmd.get_float("MAXFILAMENT", 250.0, above=0.0),
@@ -227,7 +220,7 @@ def capture_decay(
     collector = None
     pa.save_gcode_state()
     try:
-        pa.set_pa(p["pa"])
+        pa.set_pa(0.0)
         collector = lc.get_collector()
         t0 = toolhead.get_last_move_time()
         collector.start_collecting(min_time=t0)
@@ -266,14 +259,13 @@ def capture_decay(
     meta.pulse = p["pulse"]
     meta.off = p["off"]
     meta.pulses = p["pulses"]
-    meta.pa = p["pa"]
+    meta.pa = 0.0
     meta.prime = p["prime"]
     meta.warmup = p["warmup"]
     meta.window = p["window"]
     meta.retract = p["retract"]
     meta.stops = stops
     meta.apply = p["apply"]
-    meta.snrmin = p["snrmin"]
     meta.t0 = t0
     meta.errs = errs
     return np.asarray(samples, dtype=float), meta
@@ -308,8 +300,7 @@ def report(
     conf, slack = res["conf"], res["slack"]
     lines = [
         f"lcpa decay: {meta.pulses} pulses, {res['n_used']} usable, "
-        f"VFR={float(meta.vfr or 0):.1f} mm³/s, PA-during={float(meta.pa or 0):.3f}, "
-        f"errors={meta.errs}",
+        f"VFR={float(meta.vfr or 0):.1f} mm³/s, errors={meta.errs}",
         f"  folded SNR={snr:.1f}, group spread=+/-{spread:.4f}, "
         f"slow-tail slack={slack:.2f}",
         f"  tau = {tau:.4f} s  =>  pressure advance = {tau:.4f}  "
@@ -321,8 +312,7 @@ def report(
     elif slack >= 0.12:
         lines.append(
             "  note: elevated slow-tail slack - possible nozzle ooze/blob")
-    pa.report_applied_pa(
-        lines, tau, bool(meta.apply) if meta.apply is not None else False)
+    pa.report_applied_pa(lines, tau, bool(meta.apply))
     path = pa.register_capture(saved)
     if path:
         lines.append(f"capture saved: {path}")

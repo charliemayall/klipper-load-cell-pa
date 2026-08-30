@@ -11,7 +11,7 @@ import numpy as np
 
 from lcpa.decay import fit_tau, fold_decay
 from lcpa.sweep import analyse
-from lcpa.sweep_bd import SweepAnalysis, _trapezoid, analyse_sweep
+from lcpa.sweep_bd import SweepAnalysis, analyse_sweep
 from lcpa.sweep_search import UndershootKnee
 from lcpa.types import CaptureMeta
 
@@ -112,13 +112,6 @@ def _check_sweep_three_cycles() -> None:
     assert abs(res.k_opt - 0.04) < 0.015, f"k_opt={res.k_opt:.4f} want ~0.04"
 
 
-def _check_trapz() -> None:
-    y = np.array([0.0, 1.0, 1.0, 0.0])
-    x = np.array([0.0, 1.0, 2.0, 3.0])
-    got = float(_trapezoid(y, x))
-    assert abs(got - 2.0) < 1e-9, f"trapz={got} want 2"
-
-
 def _check_analyse_partial_meta() -> None:
     arr = np.zeros((12, 4))
     arr[:, 0] = np.linspace(0.0, 1.0, 12)
@@ -166,7 +159,6 @@ def main() -> int:
     _check_sweep_empty()
     _check_sweep_synthetic_valley()
     _check_sweep_three_cycles()
-    _check_trapz()
     _check_analyse_partial_meta()
     _check_knee_search()
     _check_plot()
