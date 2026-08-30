@@ -118,9 +118,7 @@ def report(
 ) -> None:
     if not len(arr):
         raise gcmd.error("lcpa sweep: no samples captured (errors=%s)" % (meta.errs,))
-    res, saved = pa.run_off_reactor(
-        compute, pa, arr, meta, k_opt_override, search_note
-    )
+    res, saved = pa.run_off_reactor(compute, pa, arr, meta, k_opt_override, search_note)
 
     wob = float(meta.wobble or 0.0)
     wob_desc = (
@@ -409,9 +407,7 @@ def cmd_sweep(pa: LCPA, gcmd: GCodeCommand) -> None:
                 )
                 if planner.next_k() is not None:
                     collector.start_collecting(min_time=t_k1)
-            samples = (
-                np.concatenate(parts, axis=0) if parts else np.zeros((0, 4))
-            )
+            samples = np.concatenate(parts, axis=0) if parts else np.zeros((0, 4))
             errs = err_acc
             ks = list(planner.probes)
         if retract > 0:
