@@ -135,7 +135,7 @@ def report(
             meta.cycles,
             meta.tslow,
             meta.tfast,
-            len(meta.ks),
+            len(meta.ks or []),
             wob_desc,
             meta.sps,
             meta.errs,
