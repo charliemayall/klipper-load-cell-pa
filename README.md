@@ -151,7 +151,13 @@ scp printer:~/printer_data/config/lcpa/captures/capture_YYYYMMDD-HHMMSS.npz .
 uv run --extra plot python -m lcpa.plot capture_YYYYMMDD-HHMMSS.npz
 ```
 
-That writes `capture_YYYYMMDD-HHMMSS.html` next to the `.npz`. Sweep HTML is a square-wave gallery (first K, `K_opt`, last K) plus overshoot/undershoot vs K. Plotly on the printer is optional and not required to calibrate.
+Sweep writes `capture_YYYYMMDD-HHMMSS.html` next to the `.npz` on the printer. Open it from the Mainsail file browser, or copy it off:
+
+```bash
+scp printer:~/printer_data/config/lcpa/captures/capture_YYYYMMDD-HHMMSS.html .
+```
+
+The HTML has two figures: the full sweep (K bands, crimson outline on `K_opt`), then the force traces for K values around `K_opt`, colour-coded. Plotly makes that interactive when it is installed (`uv run --extra plot python -m lcpa.plot capture.npz` on a computer); without plotly the same two figures are a static SVG inside the HTML. Calibration does not need the plot.
 
 ## Development
 

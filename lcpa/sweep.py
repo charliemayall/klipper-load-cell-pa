@@ -182,7 +182,7 @@ def report(
     if path:
         lines.append(f"capture saved: {path}")
         from .plot import try_write_plot
-        html = try_write_plot(path)
+        html = pa.run_off_reactor(try_write_plot, path)
         if html:
             lines.append(f"plot saved: {html}")
     last = SweepLast(
@@ -250,7 +250,7 @@ def cmd_sweep(pa: LCPA, gcmd: GCodeCommand) -> None:
     wobble_axis = gcmd.get("WOBBLEAXIS", "Y").strip().upper()
     if wobble_axis not in ("X", "Y"):
         raise gcmd.error("lcpa sweep: WOBBLEAXIS must be X or Y")
-    wobble = gcmd.get_float("WOBBLE", 0.05, minval=0.0)
+    wobble = gcmd.get_float("WOBBLE", 0.05, minval=0.0, maxval=1.0)
     accel = gcmd.get_float("ACCEL", 1000.0, above=0.0)
     apply = bool(gcmd.get_int("APPLY", 0, minval=0, maxval=1))
     prime = gcmd.get_float("PRIME", 20.0, minval=0.0)

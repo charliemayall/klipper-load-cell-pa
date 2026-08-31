@@ -317,7 +317,7 @@ def report(
     if path:
         lines.append(f"capture saved: {path}")
         from .plot import try_write_plot
-        html = try_write_plot(path)
+        html = pa.run_off_reactor(try_write_plot, path)
         if html:
             lines.append(f"plot saved: {html}")
     last = DecayLast(
@@ -344,7 +344,7 @@ def cmd_decay(pa: LCPA, gcmd: GCodeCommand) -> None:
             extra = f"; capture saved: {path}" if path else ""
             if path:
                 from .plot import try_write_plot
-                html = try_write_plot(path)
+                html = pa.run_off_reactor(try_write_plot, path)
                 if html:
                     extra += f"; plot saved: {html}"
             raise gcmd.error(

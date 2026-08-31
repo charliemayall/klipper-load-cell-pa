@@ -74,12 +74,19 @@ class LCPA:
     cmd_LCPA_SWEEP_help = (
         "Calibrate pressure advance by sweeping K with an in-air asymmetric "
         "slow/fast extrusion square wave (recommended). SEARCH=knee bisects "
-        "the undershoot onset instead of walking the full K grid."
+        "the undershoot onset instead of walking the full K grid. "
+        "Args: VFR VFR_LOW TSLOW TFAST CYCLES KSTART KEND KSTEP SEARCH "
+        "WARMUP PRIME RETRACT MAXFILAMENT WOBBLEAXIS WOBBLE ACCEL APPLY."
     )
     cmd_LCPA_DECAY_help = (
-        "Calibrate pressure advance from post-stop melt-force decay (experimental)."
+        "Calibrate pressure advance from post-stop melt-force decay "
+        "(experimental). Args: VFR EXCITATION OFF PULSES WINDOW PRIME "
+        "WARMUP MAXFILAMENT RETRACT APPLY."
     )
-    cmd_LCPA_DELETE_help = "Delete a saved capture file"
+    cmd_LCPA_DELETE_help = (
+        "Delete a saved capture file. CAPTURE=<filename>|<path>|latest "
+        "is required."
+    )
 
     def cmd_LCPA_SWEEP(self, gcmd: GCodeCommand) -> None:
         sweep_mod.cmd_sweep(self, gcmd)
