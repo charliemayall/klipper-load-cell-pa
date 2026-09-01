@@ -178,10 +178,6 @@ class LCPA:
     def clear_busy(self) -> None:
         self._activity = ActivityStatus(state=ActivityState.IDLE)
 
-    @staticmethod
-    def pa_command(value: float) -> str:
-        return f"SET_PRESSURE_ADVANCE ADVANCE={value:.4f}"
-
     def report_applied_pa(
         self,
         lines: list[str],
@@ -191,10 +187,6 @@ class LCPA:
         if apply:
             self.set_pa(value)
             lines.append(f"  applied live: pressure advance = {value:.4f}")
-        lines.append(
-            "  to make it permanent, paste into your slicer's filament start g-code:"
-        )
-        lines.append(f"      {self.pa_command(value)}")
 
     # -- filament / meta -----------------------------------------------------
     def filament_area(self) -> float:

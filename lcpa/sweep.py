@@ -156,7 +156,6 @@ def report(
     meta: CaptureMeta,
     k_opt_override: float | None = None,
     search_note: str | None = None,
-    paste: bool = True,
 ) -> float | None:
     if not len(arr):
         raise gcmd.error(f"lcpa sweep: no samples captured (errors={meta.errs})")
@@ -208,11 +207,7 @@ def report(
     for n in res.notes:
         lines.append(f"  note: {n}")
     if k_opt is not None and k_opt >= 0.0 and wob > 0.0:
-        if paste:
-            pa.report_applied_pa(lines, k_opt, apply)
-        elif apply:
-            pa.set_pa(k_opt)
-            lines.append(f"  applied live: pressure advance = {k_opt:.4f}")
+        pa.report_applied_pa(lines, k_opt, apply)
     elif apply and k_opt is not None:
         lines.append(f"  not applied: K_opt={k_opt:.4f} is not a usable PA")
 
@@ -575,7 +570,6 @@ def cmd_sweep(pa: LCPA, gcmd: GCodeCommand) -> None:
             meta,
             k_opt_override=planner.k_opt() if planner is not None else None,
             search_note=planner.note() if planner is not None else None,
-            paste=not multi,
         )
         rows.append((vfr, k_opt))
     if multi:
