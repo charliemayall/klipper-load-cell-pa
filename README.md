@@ -44,11 +44,11 @@ sudo systemctl restart klipper
 
 Optional `[lcpa]` keys (all of these have defaults):
 
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `capture_dir` | `~/printer_data/config/lcpa/captures` | Where `.npz` captures are written |
-| `save_captures` | `True` | Write a capture after Sweep or Decay |
-| `hotend` | unset | Label stored on every capture |
+| Key             | Default                               | Meaning                              |
+| --------------- | ------------------------------------- | ------------------------------------ |
+| `capture_dir`   | `~/printer_data/config/lcpa/captures` | Where `.npz` captures are written    |
+| `save_captures` | `True`                                | Write a capture after Sweep or Decay |
+| `hotend`        | unset                                 | Label stored on every capture        |
 
 Filament diameter comes from the extruder. If that is missing, lcpa assumes 1.75 mm.
 
@@ -69,15 +69,15 @@ If the console says `K_opt` is at the LOW or HIGH edge of the grid, widen the ra
 
 ## If it fails
 
-| Message | Fix |
-| --- | --- |
+| Message                       | Fix                                                                                                                                    |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | `unknown command: LCPA_SWEEP` | Extra did not load. Confirm `~/klipper/klippy/extras/lcpa/__init__.py` exists and you restarted the **service**, not Mainsail RESTART. |
-| `no load cell` | `[load_cell]` or `[load_cell_probe]` is missing or not streaming. |
-| `extruder too cold` | Heat first. |
-| `Y axis not homed` (or X) | Home, then park. Do not home after parking. Or `WOBBLEAXIS=X` if that axis is the one you homed. |
-| `max_extrude_cross_section` | Add `max_extrude_cross_section: 200` under `[extruder]`, restart the service. |
-| `WOBBLE=0` warning | Stop. Extrude-only moves get no PA, so the K sweep is meaningless. Leave wobble at the default. |
-| Hit a Y/X limit | Park further inside the bed and retry, or `WOBBLEAXIS=X`. |
+| `no load cell`                | `[load_cell]` or `[load_cell_probe]` is missing or not streaming.                                                                      |
+| `extruder too cold`           | Heat first.                                                                                                                            |
+| `Y axis not homed` (or X)     | Home, then park. Do not home after parking. Or `WOBBLEAXIS=X` if that axis is the one you homed.                                       |
+| `max_extrude_cross_section`   | Add `max_extrude_cross_section: 200` under `[extruder]`, restart the service.                                                          |
+| `WOBBLE=0` warning            | Stop. Extrude-only moves get no PA, so the K sweep is meaningless. Leave wobble at the default.                                        |
+| Hit a Y/X limit               | Park further inside the bed and retry, or `WOBBLEAXIS=X`.                                                                              |
 
 ## How to read the Sweep table
 
@@ -91,44 +91,55 @@ Overshoot is the force peak above the fast-leg plateau (too little PA). Undersho
 
 For each K on `[KSTART, KEND]`, set PA, then extrude `CYCLES` of fast then slow. A 0.05 mm wobble on `WOBBLEAXIS` travels with each E leg.
 
-| Param | Default | Meaning |
-| --- | --- | --- |
-| `VFR` | 18.0 | Fast-leg volumetric flow, mm³/s |
-| `VFR_LOW` | 2.0 | Slow-leg volumetric flow, mm³/s. Must be `< VFR` |
-| `TSLOW` | 1.0 | Slow-leg duration, s (0.1-10) |
-| `TFAST` | 0.25 | Fast-leg duration, s (0.05-10) |
-| `CYCLES` | 8 | Fast/slow pairs per K (3-40) |
-| `KSTART` | 0.0 | First K |
-| `KEND` | 0.08 | Last K (must be `>= KSTART`) |
-| `KSTEP` | 0.01 | K grid spacing |
-| `SEARCH` | `grid` | `grid` walks every K. `knee` bisects for the undershoot onset instead |
-| `WARMUP` | 4.0 | Slow lead-in on the first K, as a multiple of `TSLOW` (1-30) |
-| `MAXFILAMENT` | 400.0 | Abort if estimated extrusion (mm of filament) would exceed this |
-| `WOBBLEAXIS` | `Y` | Axis for the PA-enabling dither: `X` or `Y` |
-| `WOBBLE` | 0.05 | Dither amplitude, mm. `0` disables PA |
-| `ACCEL` | 1000.0 | Accel used during wobble; restored afterwards |
-| `APPLY` | 0 | `1` writes `K_opt` to live PA after the run |
-| `PRIME` | 20.0 | Prime before the first K, mm of filament. `0` skips |
-| `RETRACT` | 6.0 | Retract after the last K, mm. `0` skips |
+| Param         | Default | Meaning                                                                                                                          |
+| ------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `VFR`         | 18.0    | Fast-leg volumetric flow, mm³/s. Ignored if `VFRS` is set                                                                        |
+| `VFRS`        | unset   | Comma-separated fast-leg flows (mm³/s). Runs Sweep once per value and prints an Orca adaptive-PA table. Each must be `> VFR_LOW` |
+| `VFR_LOW`     | 2.0     | Slow-leg volumetric flow, mm³/s. Must be `< VFR` (and `<` every `VFRS` value)                                                    |
+| `TSLOW`       | 1.0     | Slow-leg duration, s (0.1-10)                                                                                                    |
+| `TFAST`       | 0.25    | Fast-leg duration, s (0.05-10)                                                                                                   |
+| `CYCLES`      | 8       | Fast/slow pairs per K (3-40)                                                                                                     |
+| `KSTART`      | 0.0     | First K                                                                                                                          |
+| `KEND`        | 0.08    | Last K (must be `>= KSTART`)                                                                                                     |
+| `KSTEP`       | 0.01    | K grid spacing                                                                                                                   |
+| `SEARCH`      | `grid`  | `grid` walks every K. `knee` bisects for the undershoot onset instead                                                            |
+| `WARMUP`      | 4.0     | Slow lead-in on the first K, as a multiple of `TSLOW` (1-30)                                                                     |
+| `MAXFILAMENT` | 400.0   | Abort if estimated extrusion (mm of filament) would exceed this. Raise it for `VFRS` (a 4-flow run is ~800 mm)                   |
+| `WOBBLEAXIS`  | `Y`     | Axis for the PA-enabling dither: `X` or `Y`                                                                                      |
+| `WOBBLE`      | 0.05    | Dither amplitude, mm. `0` disables PA                                                                                            |
+| `ACCEL`       | 5000.0  | Accel used during wobble; restored afterwards                                                                                    |
+| `APPLY`       | 0       | `1` writes `K_opt` to live PA after the run. With `VFRS`, that is the median of successful `K_opt`s                              |
+| `PRIME`       | 20.0    | Prime before the first K, mm of filament. `0` skips                                                                              |
+| `RETRACT`     | 6.0     | Retract after the last K, mm. `0` skips                                                                                          |
 
 `SEARCH=knee` is a shorter path. Use `grid` unless you already know you want the knee.
+
+### Orca adaptive pressure advance (`VFRS`)
+
+Orca wants a table of `PA, volumetric_flow, accel` and interpolates per feature. Sweep does not take print speed; flow is `line_width × layer_height × print_speed`. `VFRS` repeats the same Sweep at each flow, with one prime/retract and one wobble `ACCEL` (default 1000). That accel is not print acceleration - Orca treats a constant third column as a flow-only model.
+
+```gcode
+LCPA_SWEEP VFRS=4,8,12,18 MAXFILAMENT=1200 SEARCH=knee
+```
+
+Paste the printed block into Filament -> Adaptive pressure advance measurements. The median `K_opt` is the fallback value for the ordinary pressure-advance field (`APPLY=1` writes that median live). A VFR with no `K_opt` is skipped, not guessed. This is in-air force tracking, not an Ellis-pattern corner read.
 
 ## LCPA_DECAY
 
 Experimental. Pulse+stop at PA=0, fold the post-stop force, fit `A * exp(-t/tau) + C` on the early window. Tau is the pressure-advance value. Decay is extrude-only: no XY home, no `max_extrude_cross_section`.
 
-| Param | Default | Meaning |
-| --- | --- | --- |
-| `VFR` | 18.0 | Pulse volumetric flow, mm³/s |
-| `EXCITATION` | 0.27 | Pulse duration, s. Filament per pulse is `EXCITATION * linear_flow` |
-| `OFF` | 0.5 | Dwell after each pulse, s (0.1-5) |
-| `PULSES` | 20 | Counted pulses in the fit (3-200) |
-| `WINDOW` | 0.14 | Early-window length for the exponential fit, s (max 0.5) |
-| `PRIME` | 20.0 | Prime before warmup, mm. `0` skips |
-| `WARMUP` | 10 | Discarded pulses before the counted ones (0-100). Not the same unit as Sweep's `WARMUP` |
-| `MAXFILAMENT` | 250.0 | Abort if estimated extrusion would exceed this, mm |
-| `RETRACT` | 6.0 | Retract after the last pulse, mm. `0` skips |
-| `APPLY` | 0 | `1` writes tau to live PA after the run |
+| Param         | Default | Meaning                                                                                 |
+| ------------- | ------- | --------------------------------------------------------------------------------------- |
+| `VFR`         | 18.0    | Pulse volumetric flow, mm³/s                                                            |
+| `EXCITATION`  | 0.27    | Pulse duration, s. Filament per pulse is `EXCITATION * linear_flow`                     |
+| `OFF`         | 0.5     | Dwell after each pulse, s (0.1-5)                                                       |
+| `PULSES`      | 20      | Counted pulses in the fit (3-200)                                                       |
+| `WINDOW`      | 0.14    | Early-window length for the exponential fit, s (max 0.5)                                |
+| `PRIME`       | 20.0    | Prime before warmup, mm. `0` skips                                                      |
+| `WARMUP`      | 10      | Discarded pulses before the counted ones (0-100). Not the same unit as Sweep's `WARMUP` |
+| `MAXFILAMENT` | 250.0   | Abort if estimated extrusion would exceed this, mm                                      |
+| `RETRACT`     | 6.0     | Retract after the last pulse, mm. `0` skips                                             |
+| `APPLY`       | 0       | `1` writes tau to live PA after the run                                                 |
 
 Tau is the pressure advance. SNR is folded amplitude over fit RMS. Spread is tau disagreement across pulse groups. Slack is leftover slow-tail force; the console warns at 0.12 (often a blob). Confidence is `HIGH` / `MED` / `LOW` from those scores. LOW: raise `PULSES` / `OFF`, or wipe the nozzle.
 

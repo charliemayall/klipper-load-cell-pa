@@ -144,6 +144,21 @@ def _check_knee_search() -> None:
     assert flat.k_opt() is None
 
 
+def _check_orca_vfrs() -> None:
+    from lcpa.sweep import orca_pa_line, parse_vfrs
+
+    assert parse_vfrs("4, 8, 12, 18") == [4.0, 8.0, 12.0, 18.0]
+    assert parse_vfrs("4,4,8") == [4.0, 8.0]
+    try:
+        parse_vfrs("  ,  ")
+        raise AssertionError("empty VFRS should fail")
+    except ValueError:
+        pass
+    line = orca_pa_line(0.036, 4.0, 1000.0)
+    a, b, c = (float(x) for x in line.split(","))
+    assert (a, b, c) == (0.036, 4.0, 1000.0), line
+
+
 def _check_plot() -> None:
     try:
         import plotly  # type: ignore[unresolved-import]  # noqa: F401
@@ -161,6 +176,7 @@ def main() -> int:
     _check_sweep_three_cycles()
     _check_analyse_partial_meta()
     _check_knee_search()
+    _check_orca_vfrs()
     _check_plot()
     print("lcpa selfcheck: ok")
     return 0
