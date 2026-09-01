@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import gc
 import logging
+import re
 import statistics
 from typing import TYPE_CHECKING, Any
 
@@ -48,11 +49,15 @@ def register_commands(pa: LCPA) -> None:
     )
 
 
+_VFR_SEP = re.compile(r"[,:;/|\s]+")
+
+
 def parse_vfrs(raw: str) -> list[float]:
-    """Comma-separated mm3/s list. Order preserved, duplicates dropped."""
+    """List of mm3/s. Prefer colons (VFRS=4:8:12:18); commas work too."""
+    raw = raw.strip().lstrip("=")
     out: list[float] = []
     seen: set[float] = set()
-    for p in raw.split(","):
+    for p in _VFR_SEP.split(raw):
         p = p.strip()
         if not p:
             continue
@@ -300,6 +305,17 @@ def cmd_sweep(pa: LCPA, gcmd: GCodeCommand) -> None:
             vfrs = parse_vfrs(raw_vfrs)
         except ValueError as e:
             raise gcmd.error(f"lcpa sweep: {e}") from e
+        if len(vfrs) < 2:
+            raise gcmd.error(
+                f"lcpa sweep: VFRS needs at least 2 flows (got {vfrs!r}). "
+                "Use colons, no spaces: VFRS=4:8:12:18"
+            )
+        gcmd.respond_info(
+            "lcpa sweep: VFRS="
+            + ":".join(f"{v:g}" for v in vfrs)
+            + f" ({len(vfrs)} flows)",
+            True,
+        )
     else:
         vfrs = [gcmd.get_float("VFR", 18.0, above=0.0)]
     for vfr in vfrs:
@@ -321,7 +337,10 @@ def cmd_sweep(pa: LCPA, gcmd: GCodeCommand) -> None:
     if kend < kstart:
         raise gcmd.error("lcpa sweep: KEND must be >= KSTART")
     warmup = gcmd.get_float("WARMUP", 4.0, minval=1.0, maxval=30.0)
-    maxmm = gcmd.get_float("MAXFILAMENT", 400.0, above=0.0)
+    # Single-VFR default 400 mm. A VFRS run is N times that; don't kill it
+    # on the one-flow cap unless the operator set MAXFILAMENT themselves.
+    maxmm_default = 400.0 if not multi else 2000.0
+    maxmm = gcmd.get_float("MAXFILAMENT", maxmm_default, above=0.0)
     wobble_axis = gcmd.get("WOBBLEAXIS", "Y").strip().upper()
     if wobble_axis not in ("X", "Y"):
         raise gcmd.error("lcpa sweep: WOBBLEAXIS must be X or Y")

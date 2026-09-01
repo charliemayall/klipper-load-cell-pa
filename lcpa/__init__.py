@@ -75,8 +75,8 @@ class LCPA:
         "Calibrate pressure advance by sweeping K with an in-air asymmetric "
         "slow/fast extrusion square wave (recommended). SEARCH=knee bisects "
         "the undershoot onset instead of walking the full K grid. "
-        "VFRS repeats the sweep at each flow and prints an Orca adaptive-PA "
-        "table. "
+        "VFRS=4:8:12:18 repeats the sweep at each flow and prints an Orca "
+        "adaptive-PA table. "
         "Args: VFR VFRS VFR_LOW TSLOW TFAST CYCLES KSTART KEND KSTEP SEARCH "
         "WARMUP PRIME RETRACT MAXFILAMENT WOBBLEAXIS WOBBLE ACCEL APPLY."
     )

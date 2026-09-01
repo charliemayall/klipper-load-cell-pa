@@ -94,7 +94,7 @@ For each K on `[KSTART, KEND]`, set PA, then extrude `CYCLES` of fast then slow.
 | Param         | Default | Meaning                                                                                                                          |
 | ------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | `VFR`         | 18.0    | Fast-leg volumetric flow, mm³/s. Ignored if `VFRS` is set                                                                        |
-| `VFRS`        | unset   | Comma-separated fast-leg flows (mm³/s). Runs Sweep once per value and prints an Orca adaptive-PA table. Each must be `> VFR_LOW` |
+| `VFRS`        | unset   | Fast-leg flows, mm³/s, colon-separated (`VFRS=4:8:12:18`). No spaces. Runs Sweep once per value and prints an Orca adaptive-PA table. Each must be `> VFR_LOW` |
 | `VFR_LOW`     | 2.0     | Slow-leg volumetric flow, mm³/s. Must be `< VFR` (and `<` every `VFRS` value)                                                    |
 | `TSLOW`       | 1.0     | Slow-leg duration, s (0.1-10)                                                                                                    |
 | `TFAST`       | 0.25    | Fast-leg duration, s (0.05-10)                                                                                                   |
@@ -104,7 +104,7 @@ For each K on `[KSTART, KEND]`, set PA, then extrude `CYCLES` of fast then slow.
 | `KSTEP`       | 0.01    | K grid spacing                                                                                                                   |
 | `SEARCH`      | `grid`  | `grid` walks every K. `knee` bisects for the undershoot onset instead                                                            |
 | `WARMUP`      | 4.0     | Slow lead-in on the first K, as a multiple of `TSLOW` (1-30)                                                                     |
-| `MAXFILAMENT` | 400.0   | Abort if estimated extrusion (mm of filament) would exceed this. Raise it for `VFRS` (a 4-flow run is ~800 mm)                   |
+| `MAXFILAMENT` | 400.0   | Abort if estimated extrusion (mm of filament) would exceed this. Default is 2000 when `VFRS` is set |
 | `WOBBLEAXIS`  | `Y`     | Axis for the PA-enabling dither: `X` or `Y`                                                                                      |
 | `WOBBLE`      | 0.05    | Dither amplitude, mm. `0` disables PA                                                                                            |
 | `ACCEL`       | 5000.0  | Accel used during wobble; restored afterwards                                                                                    |
@@ -116,10 +116,10 @@ For each K on `[KSTART, KEND]`, set PA, then extrude `CYCLES` of fast then slow.
 
 ### Orca adaptive pressure advance (`VFRS`)
 
-Orca wants a table of `PA, volumetric_flow, accel` and interpolates per feature. Sweep does not take print speed; flow is `line_width × layer_height × print_speed`. `VFRS` repeats the same Sweep at each flow, with one prime/retract and one wobble `ACCEL` (default 1000). That accel is not print acceleration - Orca treats a constant third column as a flow-only model.
+Orca wants a table of `PA, volumetric_flow, accel` and interpolates per feature. Sweep does not take print speed; flow is `line_width × layer_height × print_speed`. `VFRS` repeats the same Sweep at each flow, with one prime/retract and one wobble `ACCEL`. That accel is not print acceleration - Orca treats a constant third column as a flow-only model. Colons, no spaces: commas in g-code often become a malformed command.
 
 ```gcode
-LCPA_SWEEP VFRS=4,8,12,18 MAXFILAMENT=1200 SEARCH=knee
+LCPA_SWEEP VFRS=4:8:12:18 SEARCH=knee
 ```
 
 Paste the printed block into Filament -> Adaptive pressure advance measurements. The median `K_opt` is the fallback value for the ordinary pressure-advance field (`APPLY=1` writes that median live). A VFR with no `K_opt` is skipped, not guessed. This is in-air force tracking, not an Ellis-pattern corner read.

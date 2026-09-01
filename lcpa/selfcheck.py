@@ -148,6 +148,7 @@ def _check_orca_vfrs() -> None:
     from lcpa.sweep import orca_pa_line, parse_vfrs
 
     assert parse_vfrs("4, 8, 12, 18") == [4.0, 8.0, 12.0, 18.0]
+    assert parse_vfrs("4:8:12:18") == [4.0, 8.0, 12.0, 18.0]
     assert parse_vfrs("4,4,8") == [4.0, 8.0]
     try:
         parse_vfrs("  ,  ")
