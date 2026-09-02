@@ -134,7 +134,4 @@ echo
 echo "Restart Klipper so it loads the extra (Mainsail RESTART is not enough):"
 echo "    sudo systemctl restart klipper"
 echo
-echo "Then in the console, after the nozzle is hot and parked in free air:"
-echo "    LCPA_SWEEP"
-echo "Paste the printed SET_PRESSURE_ADVANCE line into your slicer."
 echo "Full instructions: $REPO/README.md"
