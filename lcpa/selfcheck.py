@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 
 import numpy as np
 
@@ -191,6 +192,18 @@ def _check_orca_vfrs() -> None:
     assert k_counts(grid, 0.02, 0.01, 12) == [9] + [6] * 11
 
 
+def _check_capture_path(tmp: str) -> None:
+    from lcpa.capture import next_capture_path
+
+    a = next_capture_path(tmp, "20260902-095942")
+    assert a.endswith("capture_20260902-095942.npz"), a
+    with open(a, "wb"):
+        pass
+    b = next_capture_path(tmp, "20260902-095942")
+    assert b.endswith("capture_20260902-095942_1.npz"), b
+    assert a != b
+
+
 def _check_plot() -> None:
     try:
         import plotly  # type: ignore[unresolved-import]  # noqa: F401
@@ -209,6 +222,8 @@ def main() -> int:
     _check_analyse_partial_meta()
     _check_knee_search()
     _check_orca_vfrs()
+    with tempfile.TemporaryDirectory() as tmp:
+        _check_capture_path(tmp)
     _check_plot()
     print("lcpa selfcheck: ok")
     return 0

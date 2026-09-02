@@ -218,6 +218,7 @@ def report(
     meta: CaptureMeta,
     k_opt_override: float | None = None,
     search_note: str | None = None,
+    quiet: bool = False,
 ) -> float | None:
     if not len(arr):
         raise gcmd.error(f"lcpa sweep: no samples captured (errors={meta.errs})")
@@ -229,9 +230,11 @@ def report(
         if wob > 0.0
         else "PURE-E (no PA!)"
     )
+    accel = meta.accel
+    accel_s = f" ACCEL={float(accel):.0f}," if accel is not None else ""
     lines = [
         f"lcpa sweep: VFR_LOW={float(meta.vfr_low or 0):.1f} "
-        f"VFR={float(meta.vfr or 0):.1f} mm³/s, "
+        f"VFR={float(meta.vfr or 0):.1f} mm³/s,{accel_s} "
         f"{int(meta.cycles or 0)}x({float(meta.tslow or 0):.2f}/{float(meta.tfast or 0):.2f}s), "
         f"{len(meta.ks or [])} K, {wob_desc}, {meta.sps:.0f} SPS, errors={meta.errs}",
     ]
@@ -288,7 +291,10 @@ def report(
     )
     pa._last = LastResult(sweep=last)
     pa._invalidate_status()
-    gcmd.respond_info("\n".join(lines), True)
+    if quiet:
+        logging.info("\n".join(lines))
+    else:
+        gcmd.respond_info("\n".join(lines), True)
     if k_opt is not None and k_opt >= 0.0:
         return float(k_opt)
     return None
@@ -760,6 +766,7 @@ def cmd_sweep(pa: LCPA, gcmd: GCodeCommand) -> None:
             meta,
             k_opt_override=planner.k_opt() if planner is not None else None,
             search_note=planner.note() if planner is not None else None,
+            quiet=multi,
         )
         rows.append((vfr, accel, k_opt))
     if multi:

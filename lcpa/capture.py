@@ -69,6 +69,16 @@ def capture_summary(
     )
 
 
+def next_capture_path(capture_dir: str, stamp: str) -> str:
+    """capture_<stamp>.npz, then _1, _2, ... if that second already exists."""
+    path = os.path.join(capture_dir, f"capture_{stamp}.npz")
+    n = 0
+    while os.path.exists(path):
+        n += 1
+        path = os.path.join(capture_dir, f"capture_{stamp}_{n}.npz")
+    return path
+
+
 def write_capture(
     capture_dir: str,
     arr: NDArray[np.floating],
@@ -77,8 +87,7 @@ def write_capture(
 ) -> tuple[str, CaptureSummary] | None:
     try:
         os.makedirs(capture_dir, exist_ok=True)
-        path = os.path.join(
-            capture_dir, f"capture_{time.strftime('%Y%m%d-%H%M%S')}.npz")
+        path = next_capture_path(capture_dir, time.strftime("%Y%m%d-%H%M%S"))
         tmp = path + ".tmp"
         with open(tmp, "wb") as fh:
             np.savez(fh, samples=arr, meta=json.dumps(to_dict(meta)),
