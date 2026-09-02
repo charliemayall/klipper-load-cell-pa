@@ -49,30 +49,92 @@ def register_commands(pa: LCPA) -> None:
     )
 
 
-_VFR_SEP = re.compile(r"[,:;/|\s]+")
+_LIST_SEP = re.compile(r"[,:;/|\s]+")
 
 
-def parse_vfrs(raw: str) -> list[float]:
-    """List of mm3/s. Prefer colons (VFRS=4:8:12:18); commas work too."""
+def parse_colon_list(raw: str, name: str) -> list[float]:
+    """Positive floats. Prefer colons (4:8:12); commas work too."""
     raw = raw.strip().lstrip("=")
     out: list[float] = []
     seen: set[float] = set()
-    for p in _VFR_SEP.split(raw):
+    for p in _LIST_SEP.split(raw):
         p = p.strip()
         if not p:
             continue
         try:
             v = float(p)
         except ValueError as e:
-            raise ValueError(f"VFRS: {p!r} is not a number") from e
+            raise ValueError(f"{name}: {p!r} is not a number") from e
         if v <= 0.0:
-            raise ValueError(f"VFRS values must be > 0 (got {v})")
+            raise ValueError(f"{name} values must be > 0 (got {v})")
         if v not in seen:
             seen.add(v)
             out.append(v)
     if not out:
-        raise ValueError("VFRS is empty")
+        raise ValueError(f"{name} is empty")
     return out
+
+
+def parse_vfrs(raw: str) -> list[float]:
+    return parse_colon_list(raw, "VFRS")
+
+
+def parse_accels(raw: str) -> list[float]:
+    return parse_colon_list(raw, "ACCELS")
+
+
+def k_window(k_grid: list[float], seed: float, kwin: float) -> list[float]:
+    """k_grid clipped to [seed - kwin, seed + kwin]. Nearest point if empty."""
+    lo = float(seed) - float(kwin)
+    hi = float(seed) + float(kwin)
+    out: list[float] = []
+    seen: set[float] = set()
+    for k in k_grid:
+        rk = round(k, 6)
+        if rk in seen:
+            continue
+        if lo - 1e-12 <= k <= hi + 1e-12:
+            seen.add(rk)
+            out.append(k)
+    if out:
+        return out
+    if not k_grid:
+        return []
+    return [min(k_grid, key=lambda k: abs(k - seed))]
+
+
+def extra_edge_k(
+    ks: list[float],
+    k_opt: float | None,
+    k_grid: list[float],
+    kstep: float,
+) -> float | None:
+    """One grid step past a window-edge K_opt, or None if already at KSTART/KEND."""
+    if k_opt is None or not ks or not k_grid:
+        return None
+    k_lo, k_hi = min(ks), max(ks)
+    edge = float(kstep) * 0.5
+    probed = {round(k, 6) for k in ks}
+    if k_opt <= k_lo + edge:
+        below = [k for k in k_grid if round(k, 6) not in probed and k < k_lo - 1e-12]
+        return max(below) if below else None
+    if k_opt >= k_hi - edge:
+        above = [k for k in k_grid if round(k, 6) not in probed and k > k_hi + 1e-12]
+        return min(above) if above else None
+    return None
+
+
+def k_counts(k_grid: list[float], kwin: float, kstep: float, n_cells: int) -> list[int]:
+    """K probes per cell: one full search, then local windows (plus one edge extra)."""
+    if n_cells <= 0:
+        return []
+    n_full = len(k_grid)
+    if n_cells == 1 or not k_grid:
+        return [n_full] * n_cells
+    widest = max(len(k_window(k_grid, s, kwin)) for s in k_grid)
+    extra = 1 if kstep > 0.0 else 0
+    n_win = min(n_full, widest + extra)
+    return [n_full] + [n_win] * (n_cells - 1)
 
 
 def orca_pa_line(k: float, vfr: float, accel: float) -> str:
@@ -235,28 +297,60 @@ def report(
 def report_orca(
     pa: LCPA,
     gcmd: GCodeCommand,
-    rows: list[tuple[float, float | None]],
-    accel: float,
+    rows: list[tuple[float, float, float | None]],
     apply: bool,
 ) -> None:
+    n_accel = len({a for _, a, _ in rows})
+    axis = (
+        "flow and accel"
+        if n_accel > 1
+        else "flow axis; accel held constant"
+    )
     lines = [
-        "lcpa sweep: Orca adaptive PA (flow axis; accel held constant)",
+        f"lcpa sweep: Orca adaptive PA ({axis})",
         "  paste into Filament -> Adaptive pressure advance measurements:",
     ]
-    ok = [(vfr, k) for vfr, k in rows if k is not None]
-    failed = [vfr for vfr, k in rows if k is None]
+    ok = [(vfr, accel, k) for vfr, accel, k in rows if k is not None]
+    failed = [(vfr, accel) for vfr, accel, k in rows if k is None]
     if not ok:
         lines.append("  no K_opt passed the quality gate; no table")
         gcmd.respond_info("\n".join(lines), True)
         return
-    for vfr, k in ok:
+    for vfr, accel, k in ok:
         lines.append(f"      {orca_pa_line(k, vfr, accel)}")
-    for vfr in failed:
-        lines.append(f"  skipped VFR={vfr:.1f} (no K_opt)")
-    med = float(statistics.median([k for _, k in ok]))
+    for vfr, accel in failed:
+        lines.append(f"  skipped VFR={vfr:.1f} ACCEL={accel:.0f} (no K_opt)")
+    med = float(statistics.median([k for _, _, k in ok]))
     lines.append(f"  fallback (median K_opt) = {med:.4f}")
     pa.report_applied_pa(lines, med, apply)
     gcmd.respond_info("\n".join(lines), True)
+
+
+def _peek_k_opt(
+    arr: NDArray[np.floating],
+    t0: float,
+    ks: list[float],
+    windows: list[tuple[float, float]],
+    transitions: list[tuple[list[float], list[float]]],
+    tslow: float,
+    tfast: float,
+) -> float | None:
+    if len(arr) < 20 or not ks:
+        return None
+    n = min(len(ks), len(windows), len(transitions))
+    res = sweep_bd.analyse_sweep(
+        arr[:, 0] - t0,
+        -(arr[:, 2] - arr[:, 3]),
+        ks[:n],
+        [(a - t0, b - t0) for a, b in windows[:n]],
+        [
+            ([r - t0 for r in rs], [f - t0 for f in fs])
+            for rs, fs in transitions[:n]
+        ],
+        slow_half_s=tslow,
+        fast_half_s=tfast,
+    )
+    return res.k_opt
 
 
 def _undershoot_chunk(
@@ -294,7 +388,8 @@ def cmd_sweep(pa: LCPA, gcmd: GCodeCommand) -> None:
 
     vfr_low = gcmd.get_float("VFR_LOW", 2.0, above=0.0)
     raw_vfrs = gcmd.get("VFRS", "").strip()
-    multi = bool(raw_vfrs)
+    raw_accels = gcmd.get("ACCELS", "").strip()
+    multi = bool(raw_vfrs) or bool(raw_accels)
     if raw_vfrs:
         try:
             vfrs = parse_vfrs(raw_vfrs)
@@ -305,14 +400,31 @@ def cmd_sweep(pa: LCPA, gcmd: GCodeCommand) -> None:
                 f"lcpa sweep: VFRS needs at least 2 flows (got {vfrs!r}). "
                 "Use colons, no spaces: VFRS=4:8:12:18"
             )
+    else:
+        vfrs = [gcmd.get_float("VFR", 18.0, above=0.0)]
+    vfrs.sort()
+    accel_one = gcmd.get_float("ACCEL", 5000.0, above=0.0)
+    if raw_accels:
+        try:
+            accels = parse_accels(raw_accels)
+        except ValueError as e:
+            raise gcmd.error(f"lcpa sweep: {e}") from e
+        if len(accels) < 2:
+            raise gcmd.error(
+                f"lcpa sweep: ACCELS needs at least 2 values (got {accels!r}). "
+                "Use colons, no spaces: ACCELS=1000:2000:4000"
+            )
+    else:
+        accels = [accel_one]
+    accels.sort()
+    if multi:
         gcmd.respond_info(
             "lcpa sweep: VFRS="
             + ":".join(f"{v:g}" for v in vfrs)
-            + f" ({len(vfrs)} flows)",
+            + " ACCELS="
+            + ":".join(f"{a:g}" for a in accels),
             True,
         )
-    else:
-        vfrs = [gcmd.get_float("VFR", 18.0, above=0.0)]
     for vfr in vfrs:
         if vfr <= vfr_low:
             raise gcmd.error(
@@ -326,21 +438,21 @@ def cmd_sweep(pa: LCPA, gcmd: GCodeCommand) -> None:
     kstart = gcmd.get_float("KSTART", 0.0, minval=0.0)
     kend = gcmd.get_float("KEND", 0.08, minval=0.0)
     kstep = gcmd.get_float("KSTEP", 0.01, above=0.0)
+    kwin = gcmd.get_float("KWIN", 0.02, minval=0.0)
     search_mode = gcmd.get("SEARCH", "grid").strip().lower()
     if search_mode not in ("grid", "knee"):
         raise gcmd.error("lcpa sweep: SEARCH must be grid or knee")
     if kend < kstart:
         raise gcmd.error("lcpa sweep: KEND must be >= KSTART")
     warmup = gcmd.get_float("WARMUP", 4.0, minval=1.0, maxval=30.0)
-    # Single-VFR default 400 mm. A VFRS run is N times that; don't kill it
-    # on the one-flow cap unless the operator set MAXFILAMENT themselves.
+    # Single-cell default 400 mm. A VFRS/ACCELS map is several cells; don't
+    # kill it on the one-flow cap unless the operator set MAXFILAMENT.
     maxmm_default = 400.0 if not multi else 2000.0
     maxmm = gcmd.get_float("MAXFILAMENT", maxmm_default, above=0.0)
     wobble_axis = gcmd.get("WOBBLEAXIS", "Y").strip().upper()
     if wobble_axis not in ("X", "Y"):
         raise gcmd.error("lcpa sweep: WOBBLEAXIS must be X or Y")
     wobble = gcmd.get_float("WOBBLE", 0.05, minval=0.0, maxval=1.0)
-    accel = gcmd.get_float("ACCEL", 5000.0, above=0.0)
     apply = bool(gcmd.get_int("APPLY", 0, minval=0, maxval=1))
     prime = gcmd.get_float("PRIME", 20.0, minval=0.0)
     retract = gcmd.get_float("RETRACT", 6.0, minval=0.0)
@@ -353,14 +465,17 @@ def cmd_sweep(pa: LCPA, gcmd: GCodeCommand) -> None:
         k += kstep
     if search_mode == "knee" and len(k_grid) < 2:
         raise gcmd.error("lcpa sweep: SEARCH=knee needs KSTART < KEND")
+    n_cells = len(vfrs) * len(accels)
+    counts = k_counts(k_grid, kwin, kstep, n_cells)
     slow_mm = slow * tslow
     total_mm = prime + (warmup - 1.0) * slow_mm
-    for vfr in vfrs:
+    cell_vfrs = [vfr for _a in accels for vfr in vfrs]
+    for vfr, n_k in zip(cell_vfrs, counts):
         fast_mm = pa.vol_to_lin(vfr) * tfast
         per_k = slow_mm + cycles * (fast_mm + slow_mm)
-        total_mm += per_k * len(k_grid)
+        total_mm += per_k * n_k
     if total_mm > maxmm:
-        n_k_est = len(k_grid) * len(vfrs)
+        n_k_est = sum(counts)
         raise gcmd.error(
             f"lcpa sweep would extrude {total_mm:.0f}mm over {n_k_est} K values "
             f"(> MAXFILAMENT {maxmm:.0f})"
@@ -407,21 +522,27 @@ def cmd_sweep(pa: LCPA, gcmd: GCodeCommand) -> None:
                 f"G1 E{e_amt:.4f} F{(e_amt / dur) * 60.0:.0f}"
             )
 
-    per_vfr_s = len(k_grid) * (tslow + cycles * (tfast + tslow))
+    per_k_s = tslow + cycles * (tfast + tslow)
     gc.collect()
     pa.set_busy(
         "sweep",
-        0.5 + len(vfrs) * per_vfr_s + (warmup - 1.0) * tslow,
+        0.5 + sum(counts) * per_k_s + (warmup - 1.0) * tslow,
     )
     warmed = [False]
     stashed: list[Any] = []
+    last_k: float | None = None
+    k_at_vfr: dict[float, float] = {}
     try:
         pa.save_gcode_state()
         toolhead.dwell(0.5)
         pa.gcode.run_script_from_command("G90")
         pa.gcode.run_script_from_command("M83")
+        cur_accel: float | None = None
         if wobbling:
-            pa.gcode.run_script_from_command(f"SET_VELOCITY_LIMIT ACCEL={accel:.0f}")
+            pa.gcode.run_script_from_command(
+                f"SET_VELOCITY_LIMIT ACCEL={accels[0]:.0f}"
+            )
+            cur_accel = accels[0]
         if prime > 0:
             pa.gcode.run_script_from_command(f"G1 E{prime:.4f} F{fast_max * 60.0:.0f}")
         base = toolhead.get_position()[axis_idx] if wobbling else 0.0
@@ -433,88 +554,157 @@ def cmd_sweep(pa: LCPA, gcmd: GCodeCommand) -> None:
             wob[0] = not wob[0]
             return hi_pos if wob[0] else lo_pos
 
-        for vi, vfr in enumerate(vfrs):
-            fast = pa.vol_to_lin(vfr)
-            windows: list[tuple[float, float]] = []
-            transitions: list[tuple[list[float], list[float]]] = []
-            n_k = [0]
-            planner: UndershootKnee | None = None
-            ks = list(k_grid)
-            if vi > 0:
-                t0 = toolhead.get_last_move_time()
-                collector.start_collecting(min_time=t0)
-
-            def _run_k(
-                kv: float,
-                *,
-                _fast: float = fast,
-            ) -> tuple[float, float, list[float], list[float]]:
-                # One K: set PA, slow lead-in, then CYCLES of fast then slow.
-                # Callbacks fire at print-time of the upcoming move; those stamps
-                # are the commanded t_rise / t_fall that sweep_bd scores around.
-                pa.set_pa(kv)
-                t_k0 = toolhead.get_last_move_time()
-                rising: list[float] = []
-                falling: list[float] = []
-                lead = tslow * (warmup if not warmed[0] else 1.0)
-                _leg(slow * lead, lead, _next_target())
-                warmed[0] = True
-                for _ in range(cycles):
-                    toolhead.register_lookahead_callback(
-                        lambda pt, a=rising: a.append(pt)
+        is_first = True
+        for accel in accels:
+            if wobbling and cur_accel is not None and accel != cur_accel:
+                pa.gcode.run_script_from_command(
+                    f"SET_VELOCITY_LIMIT ACCEL={accel:.0f}"
+                )
+                cur_accel = accel
+            for vfr in vfrs:
+                fast = pa.vol_to_lin(vfr)
+                windows: list[tuple[float, float]] = []
+                transitions: list[tuple[list[float], list[float]]] = []
+                n_k = [0]
+                planner: UndershootKnee | None = None
+                seed: float | None = None
+                if is_first:
+                    ks = list(k_grid)
+                else:
+                    seed = k_at_vfr[vfr] if vfr in k_at_vfr else last_k
+                    ks = (
+                        k_window(k_grid, seed, kwin)
+                        if seed is not None
+                        else list(k_grid)
                     )
-                    _leg(_fast * tfast, tfast, _next_target())
-                    toolhead.register_lookahead_callback(
-                        lambda pt, a=falling: a.append(pt)
+                    t0 = toolhead.get_last_move_time()
+                    collector.start_collecting(min_time=t0)
+                use_knee = is_first and search_mode == "knee"
+                if multi:
+                    seed_s = "-" if seed is None else f"{seed:.4f}"
+                    gcmd.respond_info(
+                        f"lcpa sweep: VFR={vfr:g} ACCEL={accel:g} "
+                        f"seed={seed_s} nK={len(ks)}",
+                        True,
                     )
-                    _leg(slow * tslow, tslow, _next_target())
-                t_k1 = toolhead.get_last_move_time()
-                windows.append((t_k0, t_k1))
-                transitions.append((rising, falling))
-                n_k[0] += 1
-                return t_k0, t_k1, rising, falling
 
-            if search_mode == "grid":
-                for kv in ks:
-                    _run_k(kv)
-                t_end = toolhead.get_last_move_time()
-                samples, errs = collector.collect_until(t_end)
-            else:
-                planner = UndershootKnee(ks)
-                parts: list[NDArray[np.floating]] = []
-                err_acc: list[Any] = []
-                while True:
-                    kv = planner.next_k()
-                    if kv is None or n_k[0] >= len(ks):
-                        break
-                    t_k0, t_k1, rising, falling = _run_k(kv)
-                    chunk, chunk_errs = collector.collect_until(t_k1)
-                    arr_k = np.asarray(chunk, dtype=float)
-                    parts.append(arr_k)
-                    if chunk_errs:
-                        err_acc.extend(
-                            chunk_errs if isinstance(chunk_errs, list) else [chunk_errs]
+                def _run_k(
+                    kv: float,
+                    *,
+                    _fast: float = fast,
+                ) -> tuple[float, float, list[float], list[float]]:
+                    # One K: set PA, slow lead-in, then CYCLES of fast then slow.
+                    # Callbacks fire at print-time of the upcoming move; those stamps
+                    # are the commanded t_rise / t_fall that sweep_bd scores around.
+                    pa.set_pa(kv)
+                    t_k0 = toolhead.get_last_move_time()
+                    rising: list[float] = []
+                    falling: list[float] = []
+                    lead = tslow * (warmup if not warmed[0] else 1.0)
+                    _leg(slow * lead, lead, _next_target())
+                    warmed[0] = True
+                    for _ in range(cycles):
+                        toolhead.register_lookahead_callback(
+                            lambda pt, a=rising: a.append(pt)
                         )
-                    planner.observe(
-                        kv,
-                        _undershoot_chunk(
-                            arr_k,
-                            t0,
+                        _leg(_fast * tfast, tfast, _next_target())
+                        toolhead.register_lookahead_callback(
+                            lambda pt, a=falling: a.append(pt)
+                        )
+                        _leg(slow * tslow, tslow, _next_target())
+                    t_k1 = toolhead.get_last_move_time()
+                    windows.append((t_k0, t_k1))
+                    transitions.append((rising, falling))
+                    n_k[0] += 1
+                    return t_k0, t_k1, rising, falling
+
+                if not use_knee:
+                    for kv in ks:
+                        _run_k(kv)
+                    t_end = toolhead.get_last_move_time()
+                    samples, errs = collector.collect_until(t_end)
+                    samples = np.asarray(samples, dtype=float)
+                    if not is_first:
+                        peek = _peek_k_opt(
+                            samples, t0, ks, windows, transitions, tslow, tfast
+                        )
+                        ek = extra_edge_k(ks, peek, k_grid, kstep)
+                        if ek is not None:
+                            collector.start_collecting(min_time=windows[-1][1])
+                            _run_k(ek)
+                            extra_s, extra_e = collector.collect_until(
+                                toolhead.get_last_move_time()
+                            )
+                            extra_arr = np.asarray(extra_s, dtype=float)
+                            if extra_arr.size:
+                                samples = (
+                                    np.concatenate([samples, extra_arr], axis=0)
+                                    if samples.size
+                                    else extra_arr
+                                )
+                            ks = list(ks) + [ek]
+                            if extra_e:
+                                errs = list(errs or []) + (
+                                    extra_e
+                                    if isinstance(extra_e, list)
+                                    else [extra_e]
+                                )
+                else:
+                    planner = UndershootKnee(ks)
+                    parts: list[NDArray[np.floating]] = []
+                    err_acc: list[Any] = []
+                    while True:
+                        kv = planner.next_k()
+                        if kv is None or n_k[0] >= len(ks):
+                            break
+                        t_k0, t_k1, rising, falling = _run_k(kv)
+                        chunk, chunk_errs = collector.collect_until(t_k1)
+                        arr_k = np.asarray(chunk, dtype=float)
+                        parts.append(arr_k)
+                        if chunk_errs:
+                            err_acc.extend(
+                                chunk_errs
+                                if isinstance(chunk_errs, list)
+                                else [chunk_errs]
+                            )
+                        planner.observe(
                             kv,
-                            t_k0,
-                            t_k1,
-                            rising,
-                            falling,
-                            tslow,
-                            tfast,
-                        ),
+                            _undershoot_chunk(
+                                arr_k,
+                                t0,
+                                kv,
+                                t_k0,
+                                t_k1,
+                                rising,
+                                falling,
+                                tslow,
+                                tfast,
+                            ),
+                        )
+                        if planner.next_k() is not None:
+                            collector.start_collecting(min_time=t_k1)
+                    samples = np.concatenate(parts, axis=0) if parts else np.zeros((0, 4))
+                    errs = err_acc
+                    ks = list(planner.probes)
+                if planner is not None:
+                    k_live = planner.k_opt()
+                else:
+                    k_live = _peek_k_opt(
+                        np.asarray(samples, dtype=float),
+                        t0,
+                        ks,
+                        windows,
+                        transitions,
+                        tslow,
+                        tfast,
                     )
-                    if planner.next_k() is not None:
-                        collector.start_collecting(min_time=t_k1)
-                samples = np.concatenate(parts, axis=0) if parts else np.zeros((0, 4))
-                errs = err_acc
-                ks = list(planner.probes)
-            stashed.append((vfr, samples, errs, ks, windows, transitions, t0, planner))
+                if k_live is not None:
+                    last_k = k_live
+                    k_at_vfr[vfr] = k_live
+                stashed.append(
+                    (vfr, accel, samples, errs, ks, windows, transitions, t0, planner)
+                )
+                is_first = False
         if retract > 0:
             pa.gcode.run_script_from_command(
                 f"G1 E-{retract:.4f} F{fast_max * 60.0:.0f}"
@@ -538,8 +728,8 @@ def cmd_sweep(pa: LCPA, gcmd: GCodeCommand) -> None:
         except Exception:
             logging.exception("lcpa sweep: gcode-state restore failed")
 
-    rows: list[tuple[float, float | None]] = []
-    for vfr, samples, errs, ks, windows, transitions, t0, planner in stashed:
+    rows: list[tuple[float, float, float | None]] = []
+    for vfr, accel, samples, errs, ks, windows, transitions, t0, planner in stashed:
         meta = pa.base_meta(lc, Kind.SWEEP)
         meta.vfr = vfr
         meta.vfr_low = vfr_low
@@ -571,6 +761,6 @@ def cmd_sweep(pa: LCPA, gcmd: GCodeCommand) -> None:
             k_opt_override=planner.k_opt() if planner is not None else None,
             search_note=planner.note() if planner is not None else None,
         )
-        rows.append((vfr, k_opt))
+        rows.append((vfr, accel, k_opt))
     if multi:
-        report_orca(pa, gcmd, rows, accel, apply)
+        report_orca(pa, gcmd, rows, apply)

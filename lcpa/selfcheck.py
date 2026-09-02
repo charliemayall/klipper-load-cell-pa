@@ -145,19 +145,50 @@ def _check_knee_search() -> None:
 
 
 def _check_orca_vfrs() -> None:
-    from lcpa.sweep import orca_pa_line, parse_vfrs
+    from lcpa.sweep import (
+        extra_edge_k,
+        k_counts,
+        k_window,
+        orca_pa_line,
+        parse_accels,
+        parse_vfrs,
+    )
 
     assert parse_vfrs("4, 8, 12, 18") == [4.0, 8.0, 12.0, 18.0]
     assert parse_vfrs("4:8:12:18") == [4.0, 8.0, 12.0, 18.0]
     assert parse_vfrs("4,4,8") == [4.0, 8.0]
+    assert parse_accels("1000:2000:4000") == [1000.0, 2000.0, 4000.0]
     try:
         parse_vfrs("  ,  ")
         raise AssertionError("empty VFRS should fail")
     except ValueError:
         pass
+    try:
+        parse_accels("0:1000")
+        raise AssertionError("ACCELS <= 0 should fail")
+    except ValueError:
+        pass
     line = orca_pa_line(0.036, 4.0, 1000.0)
     a, b, c = (float(x) for x in line.split(","))
     assert (a, b, c) == (0.036, 4.0, 1000.0), line
+
+    grid = [round(i * 0.01, 6) for i in range(9)]
+    assert k_window(grid, 0.04, 0.02) == [0.02, 0.03, 0.04, 0.05, 0.06]
+    assert k_window(grid, 0.0, 0.02) == [0.0, 0.01, 0.02]
+    assert k_window(grid, 0.08, 0.02) == [0.06, 0.07, 0.08]
+    assert k_window(grid, 0.04, 0.0) == [0.04]
+    assert k_window(grid, 0.044, 0.001) == [0.04]
+    w = k_window(grid + grid, 0.04, 0.02)
+    assert w == [0.02, 0.03, 0.04, 0.05, 0.06]
+    assert extra_edge_k([0.02, 0.03, 0.04], 0.02, grid, 0.01) == 0.01
+    assert extra_edge_k([0.02, 0.03, 0.04], 0.04, grid, 0.01) == 0.05
+    assert extra_edge_k([0.02, 0.03, 0.04], 0.03, grid, 0.01) is None
+    assert extra_edge_k([0.0, 0.01, 0.02], 0.0, grid, 0.01) is None
+    assert extra_edge_k([0.06, 0.07, 0.08], 0.08, grid, 0.01) is None
+    # 1 full grid + local windows (widest 5 + 1 edge extra)
+    assert k_counts(grid, 0.02, 0.01, 1) == [9]
+    assert k_counts(grid, 0.02, 0.01, 4) == [9, 6, 6, 6]
+    assert k_counts(grid, 0.02, 0.01, 12) == [9] + [6] * 11
 
 
 def _check_plot() -> None:
